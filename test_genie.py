@@ -254,6 +254,124 @@ class Features(unittest.TestCase):
         self.c = httpx.Client(base_url=BASE, headers=fresh(budget=1200), timeout=60)
         self.addCleanup(self.c.close)
 
+    def test_more_then_chinese(self):
+        first, _ = chat(self.c, "suggest a meal")
+        seen = {o["name"].split(" (")[0] for o in first["options"]}
+        for i, text in enumerate(["Give me more options apart from this", "give me more options from chinese Cuisine"]):
+            r, tools = chat(self.c, text)
+            self.assertEqual(r["kind"], "suggestions", r["message"])
+            self.assertFalse(r["cart"]["items"])
+            self.assertEqual(tools, ["view_cart", "search_restaurants"])
+            for o in r["options"]:
+                d = commerce.D[o["id"]]
+                self.assertNotIn("peanut", d["allergens"])
+                self.assertNotIn(o["name"].split(" (")[0], seen)
+                seen.add(o["name"].split(" (")[0])
+                if i:
+                    self.assertEqual(commerce.R[d["restaurant_id"]]["cuisine"], "Chinese")
+        chosen, _ = chat(self.c, "option 1")
+        self.assertEqual(chosen["kind"], "preview")
+        self.assertEqual(chosen["cart"]["items"][0]["id"], r["options"][0]["id"])
+
+    def test_compare_and_select(self):
+        r, _ = chat(self.c, "Show me Chinese options under ₹300 within 45 minutes")
+        options = r["options"]
+        self.assertTrue(options)
+        self.assertTrue(all(o["total"] < 300 and o["eta"] <= 45 for o in options))
+        for query, field in [("Which one is fastest?", "eta"), ("Which is the cheapest?", "total")]:
+            reply, calls = chat(self.c, query)
+            self.assertEqual(calls, ["view_cart"])
+            self.assertEqual(reply["options"], options)
+            self.assertIn(min(options, key=lambda o: o[field])["name"], reply["message"])
+        r, _ = chat(self.c, "compare them")
+        self.assertIn("spice", r["message"])
+        self.assertFalse(r["cart"]["items"])
+        r, _ = chat(self.c, "I'll take option 2")
+        self.assertEqual(r["cart"]["items"][0]["id"], options[1]["id"])
+
+    def test_filters_and_exhaustion(self):
+        seen = set()
+        for text in ("show me dosa without dairy", "aur dikhao", "more options", "more"):
+            r, calls = chat(self.c, text)
+            self.assertNotIn("add_to_cart", calls)
+            if r["kind"] == "blocked":
+                self.assertIn("previous list", r["message"])
+                break
+            for o in r["options"]:
+                self.assertIn("Dosa", o["name"])
+                self.assertNotIn("dairy", commerce.D[o["id"]]["allergens"])
+                self.assertNotIn(o["name"], seen)
+                seen.add(o["name"])
+        self.assertTrue(seen)
+        self.assertEqual(r["kind"], "blocked")
+        chosen, _ = chat(self.c, "option 1")
+        self.assertEqual(chosen["kind"], "preview")
+
+    def test_safety_and_recovery(self):
+        for text in ["show me options without sesame", "show me Chinese or South Indian options"]:
+            r, calls = chat(self.c, text)
+            self.assertEqual(r["kind"], "clarify")
+            self.assertEqual(calls, ["view_cart"])
+        r, _ = chat(self.c, "show me Chinese options")
+        self.assertTrue(r["options"])
+        r, calls = chat(self.c, "yes")
+        self.assertNotIn("place_order", calls)
+        self.assertFalse(r["cart"]["items"])
+
+    def test_refine(self):
+        r, _ = chat(self.c, "show me Chinese options")
+        price = min(x["total"] for x in r["options"])
+        r, _ = chat(self.c, "something cheaper")
+        self.assertTrue(r["options"])
+        self.assertTrue(all(x["total"] < price for x in r["options"]))
+        r, _ = chat(self.c, "what about South Indian?")
+        self.assertIn("South Indian", r["message"])
+        self.assertFalse(r["cart"]["items"])
+
+    def test_impossible_orders(self):
+        closed = next(r for r in commerce.R.values() if not r["is_open"] and r["city"] == "Bengaluru")
+        for prompt, reason in [
+            ("order dosa under ₹10", "cost"),
+            ("order dosa within 2 minutes", "min"),
+            ("order chicken biryani", "veg"),
+            ("order pizza", "catalogue"),
+            ("order dosa without sesame", "allergen"),
+            ("order from " + closed["name"], "closed"),
+        ]:
+            with self.subTest(prompt=prompt):
+                r, calls = chat(self.c, prompt)
+                self.assertEqual(r["kind"], "blocked", r["message"])
+                self.assertIn(reason, r["message"].lower())
+                self.assertFalse(r["cart"]["items"])
+                self.assertNotIn("add_to_cart", calls)
+                reply, calls = chat(self.c, "yes")
+                self.assertNotIn("place_order", calls)
+                self.assertEqual(reply["kind"], "clarify")
+
+    def test_refusal_invalidates_chat_confirmation(self):
+        before, _ = chat(self.c, "order dosa")
+        self.assertEqual(before["kind"], "preview")
+        result, _ = chat(self.c, "add 1 idli under ₹10")
+        self.assertEqual(result["kind"], "blocked")
+        self.assertEqual(result["cart"]["items"], before["cart"]["items"])
+        reply, calls = chat(self.c, "yes")
+        self.assertEqual(reply["kind"], "clarify")
+        self.assertNotIn("place_order", calls)
+        self.assertEqual(reply["cart"]["items"], before["cart"]["items"])
+
+    def test_unavailable_cuisine(self):
+        with httpx.Client(base_url=BASE, headers=fresh(city="Mumbai"), timeout=60) as c:
+            r, calls = chat(c, "order desserts")
+            self.assertEqual(r["kind"], "blocked")
+            self.assertFalse(r.get("options"))
+            self.assertFalse(r["cart"]["items"])
+            self.assertNotIn("add_to_cart", calls)
+
+    def test_unknown_store(self):
+        r, _ = chat(self.c, "order dosa from imaginary cafe 999")
+        self.assertIn("restaurant", r["message"])
+        self.assertFalse(r["cart"]["items"])
+
     def test_suggest(self):
         r, tools = chat(self.c, "suggest a meal")
         self.assertIn("search_restaurants", tools)
