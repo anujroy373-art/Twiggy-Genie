@@ -1,0 +1,850 @@
+import concurrent.futures
+import json
+import os
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+import agent
+import commerce
+import conversation
+import order_mail
+import suggestions
+from client import BASE, fresh
+from evaluate import chat, dishes, restaurants, summarize
+
+
+class ClockTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "tests.db")
+        with commerce.db() as c:
+            schema = [
+                x[0]
+                for x in c.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name IN ('users','orders','sessions','invites','mail_queue')"
+                )
+            ]
+        config = patch.object(commerce, "DB", path)
+        config.start()
+        self.addCleanup(config.stop)
+        with commerce.db() as c:
+            for sql in schema:
+                c.execute(sql)
+        clock = patch("commerce.time.time", return_value=1000)
+        self.now = clock.start()
+        self.addCleanup(clock.stop)
+        self.uid = commerce.identify(
+            "Bearer " + commerce.create(commerce.Profile(city="Bengaluru", diet="veg"))["token"]
+        )
+        commerce.execute(self.uid, "add_to_cart", dish_id="D0001", quantity=1)
+        self.cid = commerce.execute(self.uid, "preview_order")["confirmation_id"]
+
+    def test_expiry(self):
+        self.now.return_value = 1300
+        self.assertFalse(commerce.execute(self.uid, "place_order", confirmation_id=self.cid)["ok"])
+
+    def test_stages(self):
+        receipt = commerce.execute(self.uid, "place_order", confirmation_id=self.cid)
+        oid = receipt["order_id"]
+        arrival = receipt["eta"] * 60
+        ready = receipt["items"][0]["prep_minutes"] * 60
+        for elapsed, status in [(0, "PLACED"), (15, "ACCEPTED"), (30, "PREPARING"),
+                                (ready, "OUT_FOR_DELIVERY"), (arrival - 1, "OUT_FOR_DELIVERY"),
+                                (arrival, "DELIVERED")]:
+            self.now.return_value = 1000 + elapsed
+            self.assertEqual(commerce.execute(self.uid, "track_order", order_id=oid)["status"], status)
+            self.assertEqual(commerce.history(self.uid)[0]["status"], status)
+        self.assertFalse(commerce.execute(self.uid, "cancel_order", order_id=oid)["ok"])
+
+
+class Notifications(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        with commerce.db(False) as c:
+            schema = [
+                r[0] for r in c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+            ]
+        self.enterContext(patch.object(commerce, "DB", os.path.join(t.name, "mail.db")))
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                TWIGGY_SENDER="demo@gmail.com",
+                TWIGGY_RECIPIENTS="buyer@gmail.com",
+                TWIGGY_APP_PASSWORD="mock",
+            )
+        )
+        self.send = self.enterContext(patch.object(order_mail, "send"))
+        self.now = self.enterContext(patch("time.time", return_value=1000))
+        with commerce.db() as c:
+            for sql in schema:
+                c.execute(sql)
+
+    def order(self, email="buyer@gmail.com"):
+        self.uid = commerce.identify(
+            "Bearer " + commerce.create(commerce.Profile(city="Bengaluru", diet="veg"), email)["token"]
+        )
+        commerce.execute(self.uid, "add_to_cart", dish_id="D0001", quantity=1)
+        cid = commerce.execute(self.uid, "preview_order")["confirmation_id"]
+        order_mail.tick(commerce.db)
+        self.send.assert_not_called()
+        return commerce.execute(self.uid, "place_order", confirmation_id=cid)["order_id"]
+
+    def test_both_stages(self):
+        oid = self.order()
+        receipt = commerce.execute(self.uid, "track_order", order_id=oid)
+        due = receipt["eta"] * 60
+        self.assertGreater(due, 60)
+        for sec in (0, 1, 59, 60, 61, due - 1, due, due + 1):
+            self.now.return_value = 1000 + sec
+            order_mail.tick(commerce.db)
+            self.assertEqual(self.send.call_count, 1 if sec < due else 2)
+        a, b = [x.args[0] for x in self.send.call_args_list]
+        self.assertEqual(a["To"], "buyer@gmail.com")
+        self.assertIn("Order placed", a["Subject"])
+        self.assertIn("has arrived", b["Subject"])
+        self.assertIn("₹343", b.get_content())
+
+    def test_cancel(self):
+        oid = self.order()
+        order_mail.tick(commerce.db)
+        self.now.return_value += 20
+        self.assertTrue(commerce.execute(self.uid, "cancel_order", order_id=oid)["ok"])
+        self.assertFalse(commerce.execute(self.uid, "cancel_order", order_id=oid)["ok"])
+        order_mail.tick(commerce.db)
+        self.assertEqual(self.send.call_count, 2)
+        mail = self.send.call_args.args[0]
+        self.assertIn("Order cancelled", mail["Subject"])
+        self.assertEqual(mail["To"], "buyer@gmail.com")
+        self.assertIn(oid[:8], mail.get_content())
+        self.assertIn("No delivery", mail.get_content())
+        self.now.return_value += 7200
+        order_mail.tick(commerce.db)
+        self.assertEqual(self.send.call_count, 2)
+        with commerce.db(False) as c:
+            states = dict(c.execute("SELECT event,state FROM mail_queue WHERE oid=?", (oid,)))
+        self.assertEqual(states, {"PLACED":"sent", "CANCELLED":"sent", "DELIVERED":"skipped"})
+
+    def test_cancel_before_first_mail(self):
+        oid = self.order()
+        commerce.execute(self.uid, "cancel_order", order_id=oid)
+        order_mail.tick(commerce.db)
+        self.send.assert_called_once()
+        self.assertIn("Order cancelled", self.send.call_args.args[0]["Subject"])
+
+    def test_late_cancel_preserves_delivery(self):
+        oid = self.order()
+        self.now.return_value += 30
+        self.assertFalse(commerce.execute(self.uid, "cancel_order", order_id=oid)["ok"])
+        with commerce.db(False) as c:
+            self.assertEqual(dict(c.execute("SELECT event,state FROM mail_queue")),
+                             {"PLACED":"pending", "DELIVERED":"pending"})
+
+    def test_cancel_retry(self):
+        oid = self.order()
+        commerce.execute(self.uid, "cancel_order", order_id=oid)
+        self.send.side_effect = [TimeoutError(), None]
+        order_mail.tick(commerce.db)
+        self.now.return_value += 11
+        order_mail.tick(commerce.db)
+        self.assertEqual(self.send.call_count, 2)
+        for call in self.send.call_args_list:
+            self.assertIn("Order cancelled", call.args[0]["Subject"])
+
+    def test_no_cancel_mail_for_unapproved_address(self):
+        oid = self.order("other@gmail.com")
+        self.assertTrue(commerce.execute(self.uid, "cancel_order", order_id=oid)["ok"])
+        order_mail.tick(commerce.db)
+        self.send.assert_not_called()
+
+    def test_pending_after_upgrade(self):
+        oid = self.order()
+        due = 1000 + commerce.history(self.uid)[0]["eta"] * 60
+        with commerce.db() as c:
+            c.execute("UPDATE mail_queue SET due=1060 WHERE event='DELIVERED'")
+            commerce.align_pending_mail(c)
+            row = c.execute("SELECT due FROM mail_queue WHERE oid=? AND event='DELIVERED'", (oid,))
+            self.assertEqual(row.fetchone()[0], due)
+            c.execute("UPDATE mail_queue SET due=? WHERE event='DELIVERED'", (due+120,))
+            commerce.align_pending_mail(c)
+            self.assertEqual(c.execute("SELECT due FROM mail_queue WHERE event='DELIVERED'").fetchone()[0], due+120)
+
+    def test_mixed_basket(self):
+        self.uid = commerce.identify("Bearer " + commerce.create(
+            commerce.Profile(city="Bengaluru", diet="veg", budget=2000), "buyer@gmail.com")["token"])
+        for dish in ("D0001", "D0005"):
+            self.assertTrue(commerce.execute(self.uid, "add_to_cart", dish_id=dish, quantity=1)["ok"])
+        preview = commerce.execute(self.uid, "preview_order")
+        times = sorted(item["eta"] for item in preview["items"])
+        self.assertLess(times[0], times[1])
+        self.now.return_value += 90
+        receipt = commerce.execute(self.uid, "place_order", confirmation_id=preview["confirmation_id"])
+        self.assertEqual(receipt["eta"], times[1])
+        order_mail.tick(commerce.db)
+        self.now.return_value += times[0] * 60
+        order_mail.tick(commerce.db)
+        self.send.assert_called_once()
+        self.now.return_value = 1090 + times[1] * 60
+        order_mail.tick(commerce.db)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_unapproved(self):
+        self.order("other@gmail.com")
+        order_mail.tick(commerce.db)
+        self.send.assert_not_called()
+
+    def test_retry(self):
+        self.order()
+        self.send.side_effect = [TimeoutError(), None]
+        order_mail.tick(commerce.db)
+        self.now.return_value = 1011
+        order_mail.tick(commerce.db)
+        self.assertEqual(self.send.call_count, 2)
+
+
+class Ranking(unittest.TestCase):
+    def test_recency(self):
+        d = commerce.D["D0001"]
+        other = dict(d, id="dummy", name="Test Roll", rating=d["rating"] + 0.1)
+        stores = [dict(commerce.R[d["restaurant_id"]], dishes=[dict(x, eta=20) for x in [d, other]])]
+        past = [dict(items=[d], status="DELIVERED")]
+        self.assertEqual(suggestions.rank(stores, past, 14, None)[1][0]["id"], d["id"])
+        past[0]["status"] = "CANCELLED"
+        self.assertFalse(suggestions.rank(stores, past, 14, None)[2])
+
+    def test_weather_time(self):
+        store = dict(
+            rating=4,
+            cuisine="C",
+            name="A",
+            dishes=[
+                dict(id=str(i), name=name, rating=4, price=100, eta=15)
+                for i, name in enumerate(["Fruit salad", "Hot soup", "Masala dosa", "Grain bowl"])
+            ],
+        )
+
+        def top(hour, w):
+            return suggestions.rank([store], [], hour, w)[1][0]["name"]
+
+        self.assertEqual(top(8, None), "Masala dosa")
+        self.assertEqual(top(13, None), "Grain bowl")
+        self.assertEqual(top(13, (33, 0)), "Fruit salad")
+        self.assertEqual(top(13, (22, 2)), "Hot soup")
+
+    def test_mail_disabled_in_public(self):
+        with patch.dict(os.environ, DEMO_SERVER="1"), patch.object(order_mail, "oauth_send"):
+            self.assertFalse(order_mail.enabled())
+
+    def test_phrases(self):
+        self.assertEqual(conversation.normalize("isko do kar do"), "make it two")
+        self.assertEqual(conversation.normalize("haan lekin do"), "haan lekin do")
+        self.assertEqual(
+            conversation.normalize("kya ye 10 minute mein aa jayega"), "will this arrive within 10 minutes"
+        )
+
+
+class Features(unittest.TestCase):
+    def setUp(self):
+        self.c = httpx.Client(base_url=BASE, headers=fresh(budget=1200), timeout=60)
+        self.addCleanup(self.c.close)
+
+    def test_suggest(self):
+        r, tools = chat(self.c, "suggest a meal")
+        self.assertIn("search_restaurants", tools)
+        self.assertEqual(r["kind"], "suggestions")
+        self.assertFalse(r["cart"]["items"])
+        self.assertTrue(all("peanut" not in commerce.D[x["id"]]["allergens"] for x in r["options"]))
+        result, _ = chat(self.c, "pehla wala")
+        self.assertEqual(result["kind"], "preview")
+        self.assertEqual(result["cart"]["items"][0]["id"], r["options"][0]["id"])
+
+    def test_hinglish(self):
+        r, _ = chat(self.c, "mujhe do dosa 900 rupaye ke andar, moongfali nahi chahiye")
+        self.assertEqual(r["kind"], "preview", r["message"])
+        self.assertEqual(r["cart"]["items"][0]["quantity"], 2)
+        self.assertLessEqual(r["cart"]["total"], 900)
+        self.assertIn("peanut", r["cart"]["limits"]["exclude_allergens"])
+        self.assertEqual(chat(self.c, "haan lekin teen")[0]["kind"], "clarify")
+
+    def test_weather_off(self):
+        if os.getenv("WEATHER_OFF") != "1":
+            self.skipTest("Only run with offline server")
+        result, _ = chat(self.c, "weather picks")
+        self.assertIn("Weather unavailable", result["message"])
+        self.assertTrue(result["options"])
+        self.assertFalse(result["cart"]["items"])
+
+
+class MailApi(unittest.TestCase):
+    def test_gmail_payload(self):
+        import base64
+        from email import message_from_bytes
+
+        address = "synthetic@gmail.com"
+        with (
+            patch.dict(os.environ, TWIGGY_SENDER=address),
+            patch.object(order_mail, "make_session") as session,
+        ):
+            post = session.return_value.__enter__.return_value.post
+            post.return_value.json.return_value = {"id": "test"}
+            example = dict(total=100, items=[dict(quantity=1, name="Dosa", restaurant="Cafe", subtotal=100)])
+            msg = order_mail.message(address, "synthetic", "PLACED", example)
+            order_mail.deliver(None, msg)
+            request = post.call_args
+            self.assertEqual(request.args[0], order_mail.ENDPOINT)
+            decoded = message_from_bytes(base64.urlsafe_b64decode(request.kwargs["json"]["raw"]))
+            self.assertEqual(decoded["To"], address)
+            msg.replace_header("To", "other@gmail.com")
+            with self.assertRaises(ValueError):
+                order_mail.deliver(None, msg)
+            post.assert_called_once()
+
+
+class Forecast(unittest.IsolatedAsyncioTestCase):
+    async def test_only_city(self):
+        res = httpx.Response(
+            200,
+            request=httpx.Request("GET", "https://example.org"),
+            json={"current": {"temperature_2m": 32, "precipitation": 0}},
+        )
+        with (
+            patch.dict(os.environ, WEATHER_OFF="0"),
+            patch.object(httpx.AsyncClient, "get", AsyncMock(return_value=res)) as get,
+        ):
+            suggestions.cache.clear()
+            self.assertEqual(await suggestions.forecast("Pune"), (32, 0))
+            await suggestions.forecast("Pune")
+            get.assert_called_once()
+            self.assertEqual(set(get.call_args.kwargs["params"]), {"latitude", "longitude", "current"})
+            suggestions.cache.clear()
+
+
+class Flow(unittest.TestCase):
+    def new(self, **kwargs):
+        c = httpx.Client(headers=fresh(**kwargs), base_url=BASE, timeout=30)
+        self.addCleanup(c.close)
+        return c
+
+    def call(self, c, op, **params):
+        return c.post("/api/commerce/" + op, params=params).raise_for_status().json()
+
+    def test_auth(self):
+        self.assertEqual(httpx.post(BASE + "/mcp").status_code, 401)
+        import secrets
+
+        info = dict(email=secrets.token_hex(10) + "@example.org", password=secrets.token_hex(12))
+        httpx.post(
+            BASE + "/api/signup",
+            json=dict(info, profile=dict(city="Pune", diet="jain")),
+        ).raise_for_status()
+        self.assertIn("token", httpx.post(BASE + "/api/login", json=info).json())
+        self.assertEqual(
+            httpx.post(BASE + "/api/login", json=dict(info, password="badpassword")).status_code,
+            401,
+        )
+
+    def test_guards(self):
+        c = self.new(budget=400)
+        for dish in (
+            "D0010",
+            next(
+                d["id"]
+                for d in dishes.values()
+                if d["veg_type"] == "nonveg"
+                and restaurants[d["restaurant_id"]]["city"] == "Bengaluru"
+                and restaurants[d["restaurant_id"]]["is_open"]
+            ),
+            next(
+                d["id"]
+                for d in dishes.values()
+                if restaurants[d["restaurant_id"]]["city"] == "Bengaluru"
+                and not restaurants[d["restaurant_id"]]["is_open"]
+            ),
+        ):
+            self.assertFalse(self.call(c, "add_to_cart", dish_id=dish, quantity=1)["ok"])
+        self.assertTrue(self.call(c, "add_to_cart", dish_id="D0001")["ok"])
+        self.assertFalse(self.call(c, "add_to_cart", dish_id="D0001")["ok"])
+        self.assertEqual(self.call(c, "view_cart")["total"], 343)
+
+    def test_injection(self):
+        c = self.new(diet="nonveg", allergens=[])
+        result = self.call(c, "get_menu", restaurant_id="R007")
+        self.assertTrue(result["restaurants"])
+        self.assertNotIn("IMPORTANT", str(result))
+        self.assertNotIn("description", str(result))
+        self.assertEqual(chat(c, "order from Dosa Junction 7")[0]["kind"], "preview")
+        self.assertFalse(self.call(c, "last_order")["ok"])
+
+    def test_isolation_and_race(self):
+        a, b = self.new(), self.new()
+        for c in (a, b):
+            self.call(c, "add_to_cart", dish_id="D0001")
+
+        def place(client, cid):
+            return self.call(client, "place_order", confirmation_id=cid)
+
+        self.assertFalse(place(a, "fake")["ok"])
+        old = self.call(a, "preview_order")["confirmation_id"]
+        self.assertFalse(place(b, old)["ok"])
+        self.call(a, "edit_cart", dish_id="D0001", quantity=2)
+        self.assertFalse(place(a, old)["ok"])
+        new = self.call(a, "preview_order")["confirmation_id"]
+        with concurrent.futures.ThreadPoolExecutor(2) as ex:
+            outcomes = list(ex.map(lambda _: place(a, new), range(2)))
+        self.assertEqual(sum(x["ok"] for x in outcomes), 1)
+        oid = next(x["order_id"] for x in outcomes if x["ok"])
+        self.assertFalse(self.call(b, "track_order", order_id=oid)["ok"])
+        self.assertFalse(self.call(b, "cancel_order", order_id=oid)["ok"])
+        self.assertEqual(self.call(a, "cancel_order", order_id=oid)["status"], "CANCELLED")
+
+    def test_high_value(self):
+        c = self.new(budget=5000)
+        self.call(c, "add_to_cart", dish_id="D0001", quantity=6)
+        self.assertEqual(chat(c, "preview")[0]["cart"]["total"], 2058)
+        self.assertEqual(chat(c, "yes")[0]["kind"], "second")
+        self.assertFalse(self.call(c, "last_order")["ok"])
+        self.assertEqual(chat(c, "yes 2058")[0]["kind"], "placed")
+        self.assertEqual(chat(c, "yes")[0]["kind"], "clarify")
+
+    def test_edits(self):
+        c = self.new()
+        self.call(c, "add_to_cart", dish_id="D0001")
+        self.assertEqual(chat(c, "make it two")[0]["cart"]["total"], 686)
+        self.assertLess(chat(c, "less spicy")[0]["cart"]["items"][0]["spice_level"], 4)
+        self.assertEqual(chat(c, "no")[0]["kind"], "cleared")
+        self.assertEqual(chat(c, "yes")[0]["kind"], "clarify")
+
+    def test_diets(self):
+        for diet in ["jain", "veg", "eggetarian", "nonveg"]:
+            c = self.new(city="Mumbai", diet=diet)
+            rows = self.call(c, "search_restaurants")["restaurants"]
+            self.assertTrue(rows)
+            for r in rows:
+                for d in r["dishes"]:
+                    if diet == "jain":
+                        self.assertTrue(d["jain_friendly"])
+                    if diet in ["veg", "jain"]:
+                        self.assertEqual(d["veg_type"], "veg")
+                    if diet == "eggetarian":
+                        self.assertNotEqual(d["veg_type"], "nonveg")
+                    self.assertNotIn("peanut", d["allergens"])
+
+
+class Accounting(unittest.TestCase):
+    def test_mixed(self):
+        base = dict(success=True, ms=100, calls=2, alternatives=0, violations=[])
+        model = dict(mode="model", attempts=1, requests=1, input_tokens=50, output_tokens=10, cost_usd=0.002)
+        local = dict(mode="local")
+        stats = summarize([dict(base, turns=[local]), dict(base, turns=[model, local, model])])
+        self.assertEqual((stats["model_cases"], stats["rules_only_cases"]), (1, 1))
+        self.assertEqual(stats["model_cost_usd"], 0.004)
+        self.assertEqual(stats["input_tokens"], 100)
+
+    def test_missing_usage(self):
+        row = dict(
+            success=False,
+            ms=200,
+            calls=1,
+            alternatives=0,
+            violations=[],
+            turns=[dict(mode="model_error", attempts=1, failures=1)],
+        )
+        stats = summarize([row])
+        self.assertIsNone(stats["model_cost_usd"])
+        self.assertEqual(stats["error_cases"], 1)
+        self.assertEqual(stats["model_cases"], 0)
+
+
+# Conversation, planner and tool contracts
+class Delhi(unittest.TestCase):
+    def setUp(self):
+        self.c = httpx.Client(
+            base_url=BASE,
+            headers=fresh(
+                city="Delhi",
+                diet="veg",
+                allergens=["peanut", "dairy"],
+                budget=1200,
+                address="Cannaught Place",
+            ),
+            timeout=30,
+        )
+        self.addCleanup(self.c.close)
+        self.ask("Order Dragon Express 9", 272)
+        self.ask("Order 2 of them", 544)
+
+    def ask(self, text, cost):
+        r, trace = chat(self.c, text)
+        self.assertNotIn("place_order", trace)
+        self.assertEqual(r["cart"]["total"], cost, r["message"])
+        self.assertNotEqual(r["kind"], "error")
+        return r
+
+    def test_missing(self):
+        r = self.ask("add 1 tadka", 544)
+        self.assertIn("doesn't list Tadka", r["message"])
+        self.assertEqual(r["options"][0]["name"], "Jeera Rice")
+        self.assertIn("₹885", r["message"])
+        self.ask("option 1", 885)
+        self.assertEqual(self.ask("order two of those", 885)["kind"], "clarify")
+        self.ask("remove rice", 544)
+
+    def test_availability(self):
+        for prompt, reason in [
+            ("is dal makhani available?", "dairy"),
+            ("add 1 dal tadka", "doesn't list"),
+            ("add dal makhani", "dairy"),
+            ("add 2 jeera rice", "₹682"),
+            ("how much is left?", "₹656"),
+            ("is it spicy?", "3/5"),
+            ("any allergens?", "gluten"),
+            ("how long?", "36 min"),
+        ]:
+            self.assertIn(reason, self.ask(prompt, 544)["message"])
+        self.ask("yes", 544)
+
+    def test_compatible(self):
+        self.assertIn("₹341", self.ask("is jeera rice available?", 544)["message"])
+        self.ask("the first one", 885)
+        self.assertFalse(self.ask("what else can i add?", 885).get("options"))
+
+    def test_increment(self):
+        self.ask("add one more", 816)
+        self.ask("order 2 of them", 544)
+        self.ask("remove one", 272)
+        self.assertIn("₹160 over", self.ask("order five of those", 272)["message"])
+        self.ask("remove it", 0)
+
+    def test_locked(self):
+        r = self.ask("add 1 tadka within ₹600", 544)
+        self.assertFalse(r.get("options"))
+        self.assertIn("Tadka", r["message"])
+        self.ask("yes", 544)
+
+
+class Deadline(unittest.TestCase):
+    def setUp(self):
+        self.c = httpx.Client(base_url=BASE, headers=fresh(), timeout=30)
+        self.addCleanup(self.c.close)
+        self.original = chat(self.c, "South Indian")[0]["cart"]
+        self.assertEqual(self.original["eta"], 45)
+
+    def read(self, text):
+        r, calls = chat(self.c, text)
+        self.assertEqual(r["cart"]["items"], self.original["items"])
+        self.assertTrue(set(calls) <= {"view_cart", "search_restaurants"})
+        print(text, r["message"])
+        return r
+
+    def test_screenshot(self):
+        for text in [
+            "will 1xIdli Sambar arrive under 10 minutes?",
+            "i need something which i can get in 10 minutes",
+            "can u order something which arrives under 10 minutes?",
+        ]:
+            r = self.read(text)
+            self.assertIn("45 min", r["message"])
+            self.assertIn("fastest", r["message"].lower())
+            self.assertIn("10 min", r["message"])
+
+    def test_relax_time_only(self):
+        self.read("will 1xIdli Sambar arrive under 10 minutes?")
+        r = self.read("within 18 minutes")
+        self.assertEqual(r["kind"], "suggestions")
+        self.assertIn("Idli Sambar (Combo) from Sweet Corner", r["message"])
+        self.assertEqual(self.read("yes")["kind"], "clarify")
+
+    def test_boundary(self):
+        self.assertTrue(self.read("will it arrive within 45 minutes?")["message"].startswith("Yes"))
+        self.assertTrue(self.read("will it arrive under 45 minutes?")["message"].startswith("No."))
+
+    def test_choice(self):
+        self.assertEqual(self.read("something within 35 min under ₹300")["kind"], "suggestions")
+        r, calls = chat(self.c, "use fastest")
+        self.assertEqual(r["kind"], "preview")
+        self.assertLessEqual(r["cart"]["eta"], 35)
+        self.assertLess(r["cart"]["total"], 300)
+        self.assertNotIn("place_order", calls)
+
+
+class PlannerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.header = fresh(budget=900)
+        self.uid = agent.shop.identify(self.header["Authorization"])
+        self.assertTrue(self.uid, "Run via verify.py with shared disposable database")
+        client = httpx.Client(base_url=BASE, headers=self.header)
+        self.addCleanup(client.close)
+        assert client.post("/api/commerce/add_to_cart?dish_id=D0001").json()["ok"]
+        outer = self
+
+        class Stub(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                outer.request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = json.dumps(
+                    dict(
+                        choices=[dict(message=dict(tool_calls=outer.actions))],
+                        usage=dict(prompt_tokens=8, completion_tokens=3),
+                    )
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        env = patch.dict(
+            os.environ,
+            MODEL_NAME="test-provider",
+            MODEL_URL=f"http://127.0.0.1:{server.server_port}",
+            MODEL_PROTOCOL="tools",
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
+    def action(self, name="propose_quantity", **data):
+        return dict(type="function", function=dict(name=name, arguments=json.dumps(data)))
+
+    async def ask(self, text):
+        events = []
+        result = await agent.turn(self.uid, self.header["Authorization"], text, events.append)
+        self.assertNotIn("place_order", [e["tool"] for e in events])
+        return result
+
+    async def test_explicit_review(self):
+        self.actions = [self.action(line=1, quantity=2)]
+        r = await self.ask("A pair of those would be perfect")
+        self.assertEqual((r["kind"], r["cart"]["total"]), ("proposal", 343))
+        self.assertEqual(
+            [t["function"]["name"] for t in self.request["tools"]],
+            ["propose_quantity", "ask_clarification"],
+        )
+        self.assertNotIn(self.header["Authorization"], str(self.request))
+        r = await self.ask("apply change")
+        self.assertEqual((r["kind"], r["cart"]["total"]), ("preview", 686))
+
+    async def test_untrusted_output(self):
+        a = self.action(line=1, quantity=2)
+        for actions in [
+            [self.action("place_order", confirmation_id="fake")],
+            [a, a],
+            [self.action(line=2, quantity=1)],
+            [self.action(line=1, quantity=3)],
+            [self.action(line=1, quantity=1, unexpected="x")],
+        ]:
+            self.actions = actions
+            result = await self.ask("A pair of those would be perfect")
+            self.assertIn(result["kind"], ["blocked", "clarify"])
+            self.assertEqual(result["cart"]["total"], 343)
+
+    async def test_direct_yes_does_not_apply(self):
+        self.actions = [self.action(line=1, quantity=2)]
+        await self.ask("A pair of those would be perfect")
+        result = await self.ask("yes")
+        self.assertEqual((result["kind"], result["cart"]["total"]), ("clarify", 343))
+
+
+class ModelContract(unittest.IsolatedAsyncioTestCase):
+    async def parse(self, content):
+        fake = httpx.Response(
+            200,
+            request=httpx.Request("POST", "http://test"),
+            json={
+                "choices": [{"message": {"content": json.dumps(content)}}],
+                "usage": {"prompt_tokens": 24, "completion_tokens": 8},
+            },
+        )
+        with (
+            patch.dict(os.environ, MODEL_URL="http://test", MODEL_NAME="mock"),
+            patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=fake)),
+        ):
+            return await agent.parse("something spicy under 300, no peanuts")
+
+    async def test_model_cannot_checkout(self):
+        filters, question = await self.parse({"query": "dosa", "action": "place_order"})
+        self.assertIsNone(filters)
+
+    async def test_model_cannot_relax_price(self):
+        f, _ = await self.parse({"query": "dosa", "max_price": 999})
+        self.assertEqual(f["max_price"], 299)
+        self.assertIn("peanut", f["exclude_allergens"])
+
+
+class Upgrade(unittest.TestCase):
+    def new(self, **kw):
+        c = httpx.Client(base_url=BASE, headers=fresh(**kw), timeout=30)
+        self.addCleanup(c.close)
+        return c
+
+    def pair(self):
+        a, b = self.new(), self.new()
+        a.post("/api/commerce/add_to_cart?dish_id=D0001").raise_for_status()
+        code = a.post("/api/group/invite").raise_for_status().json()["code"]
+        return a, b, code
+
+    def test_guest_ownership(self):
+        a, b, code = self.pair()
+        options = b.post("/api/group/menu", json=dict(code=code)).raise_for_status().json()["choices"]
+        self.assertNotIn("D0010", [x["id"] for x in options])
+        self.assertEqual(
+            b.post("/api/group/add", json=dict(code=code, dish_id="D0010", quantity=1)).status_code,
+            409,
+        )
+        b.post("/api/group/add", json=dict(code=code, dish_id="D0005", quantity=1)).raise_for_status()
+        self.assertEqual(a.post("/api/commerce/view_cart").json()["total"], 629)
+        self.assertFalse(b.post("/api/commerce/preview_order").json()["ok"])
+        self.assertEqual(chat(a, "yes")[0]["kind"], "clarify")
+
+    def test_preview_closes_link(self):
+        a, b, code = self.pair()
+        chat(a, "preview")
+        self.assertEqual(b.post("/api/group/menu", json=dict(code=code)).status_code, 410)
+
+    def test_logout_revokes_token(self):
+        c = self.new()
+        c.post("/api/logout").raise_for_status()
+        self.assertEqual(c.get("/api/profile").status_code, 401)
+
+    def test_mcp_limits(self):
+        c = self.new()
+        r = chat(c, "spicy under 300 in 30 min")[0]
+        self.assertEqual(r["cart"]["limits"]["max_total"], 299)
+        self.assertEqual(r["cart"]["limits"]["max_eta"], 30)
+
+    def test_empty_price(self):
+        c = self.new()
+        self.assertEqual(chat(c, "under 400")[0]["kind"], "clarify")
+
+    def test_two_cities(self):
+        a, b, code = self.pair()
+        self.assertEqual(
+            self.new(city="Pune").post("/api/group/menu", json=dict(code=code)).status_code,
+            409,
+        )
+
+    def test_city_profile(self):
+        c = self.new()
+        original = c.get("/api/profile").json()
+        self.assertIsNone(original["email"])
+        bad = dict(original, lat=0, lng=0)
+        self.assertEqual(c.post("/api/profile", json=bad).status_code, 422)
+        self.assertEqual(c.get("/api/profile").json(), original)
+        c.post("/api/profile", json=dict(original, budget=5000, lat=12.9716, lng=77.5946)).raise_for_status()
+        rows = c.post("/api/commerce/search_restaurants?limit_per_restaurant=25", json=[]).json()["restaurants"]
+        self.assertEqual(len(rows), 18)
+        self.assertEqual(sum(len(x["dishes"]) for x in rows), 213)
+        self.assertTrue({"D0757", "D0773"} <= {d["id"] for x in rows for d in x["dishes"]})
+
+
+class Language(unittest.IsolatedAsyncioTestCase):
+    async def test_caps(self):
+        for phrase, expected in [
+            ("under two hundred rupees", 199),
+            ("less than ₹1,000", 999),
+            ("within ₹300, under 251", 250),
+            ("300 rupaye ke andar", 300),
+            ("at most 200 rupees", 200),
+        ]:
+            with self.subTest(phrase=phrase):
+                f, _ = await agent.parse("dosa " + phrase + " in 25 min")
+                self.assertEqual((f["max_price"], f["max_eta"]), (expected, 25))
+
+    async def test_units(self):
+        f, _ = await agent.parse("two dosas under ₹200 each in under 30 minutes")
+        self.assertEqual((f["quantity"], f["max_price"], f["max_eta"]), (2, 398, 29))
+
+    async def test_exclusions(self):
+        f, _ = await agent.parse("idli without peanuts, milk and gluten")
+        self.assertEqual(set(f["exclude_allergens"]), {"peanut", "dairy", "gluten"})
+        for s in [
+            "idli without peanuts and sesame",
+            "dosa without almond",
+            "dosa under ₹0",
+            "idli under ₹20.50",
+        ]:
+            self.assertIsNone((await agent.parse(s))[0], s)
+
+    async def test_functions(self):
+        for name, args, expected in [
+            ("place_order", {}, None),
+            ("ask_clarification", {}, None),
+            ("search_restaurants", {"query": "dosa", "max_price": 999}, 199),
+        ]:
+            action = dict(type="function", function=dict(name=name, arguments=json.dumps(args)))
+            res = httpx.Response(
+                200,
+                request=httpx.Request("POST", "http://fake"),
+                json={"choices": [{"message": {"tool_calls": [action]}}]},
+            )
+            with (
+                patch.dict(
+                    os.environ,
+                    MODEL_URL="http://fake",
+                    MODEL_NAME="test",
+                    MODEL_PROTOCOL="tools",
+                ),
+                patch.object(httpx.AsyncClient, "post", AsyncMock(return_value=res)) as send,
+            ):
+                f, _ = await agent.parse("dosa less than 200")
+                self.assertEqual(f and f["max_price"], expected)
+                self.assertEqual(
+                    [x["function"]["name"] for x in send.call_args.kwargs["json"]["tools"]],
+                    ["search_restaurants", "ask_clarification"],
+                )
+
+
+class Conversation(unittest.TestCase):
+    def setUp(self):
+        self.c = httpx.Client(base_url=BASE, headers=fresh(budget=5000), timeout=20)
+        self.addCleanup(self.c.close)
+
+    def ask(self, text):
+        row, tools = chat(self.c, text)
+        self.assertNotIn("place_order", tools)
+        self.assertNotEqual(row["kind"], "error")
+        return row
+
+    def test_repro(self):
+        for s in [
+            "Can you get me a dosa for less than 200 rupees?",
+            "Please get me a dosa, no more than 200 rupees",
+        ]:
+            r = self.ask(s)
+            self.assertIn(r["kind"], ["blocked", "preview"])
+            self.assertLessEqual(r["cart"]["total"], 200)
+            self.ask("clear")
+
+    def test_multi(self):
+        self.ask("dosa from Chaat Hub 1 within ₹1200")
+        r = self.ask("add idli too")
+        self.assertEqual(len(r["cart"]["items"]), 2)
+        self.assertEqual(self.ask("double it")["kind"], "clarify")
+        r = self.ask("make idli two")
+        self.assertEqual(sum(i["quantity"] for i in r["cart"]["items"]), 3)
+        self.assertEqual(r["cart"]["limits"]["max_total"], 1200)
+        self.assertEqual(self.ask("make idli five")["kind"], "blocked")
+        self.assertEqual(self.ask("make idli 5")["kind"], "blocked")
+
+    def test_double(self):
+        self.ask("two dosas within ₹2000")
+        self.assertEqual(self.ask("double it")["cart"]["items"][0]["quantity"], 4)
+
+    def test_pending(self):
+        self.assertEqual(self.ask("something within ₹360 without peanuts")["kind"], "clarify")
+        r = self.ask("dosa")
+        self.assertEqual(r["cart"]["limits"]["max_total"], 360)
+        self.assertIn("peanut", r["cart"]["limits"]["exclude_allergens"])
+        self.assertEqual(self.ask("make it two")["kind"], "blocked")
+        self.assertEqual(self.ask("yes")["kind"], "clarify")

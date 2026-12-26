@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: DEMO_SERVER
+        value: "1"
+      - key: DATA_A
+        sync: false
+      - key: DATA_B
+        sync: false

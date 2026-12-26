@@ -1,0 +1,2129 @@
+<!doctype html>
+<html lang="en-IN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Twiggy • Order with Genie</title>
+    <style>
+:root {
+  --ink: #24221f;
+  --muted: #68655f;
+  --border: #e7e5df;
+  --red: #c43c17;
+  --pale: #fbf6f0;
+  --green: #146446;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  color: var(--ink);
+  font:
+    15px/1.5 "Segoe UI",
+    Arial,
+    sans-serif;
+  background: #fff;
+}
+header {
+  border-bottom: 1px solid var(--border);
+  background: white;
+}
+nav,
+main,
+footer {
+  margin: auto;
+  max-width: 1216px;
+  padding: 0 38px;
+}
+nav,
+.row,
+button,
+#chat,
+.headline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+nav {
+  height: 76px;
+  gap: 18px;
+}
+.logo {
+  font-size: 34px;
+  text-decoration: none;
+  color: var(--red);
+  letter-spacing: -2px;
+  font-weight: 900;
+  font-family: Arial, sans-serif;
+  transform: skew(-7deg);
+}
+.logo span {
+  color: var(--ink);
+}
+#address {
+  margin-right: auto;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  padding-left: 22px;
+}
+#address svg {
+  color: var(--red);
+}
+svg {
+  width: 21px;
+  height: 21px;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+button,
+input,
+select {
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 13px;
+  color: inherit;
+  background: white;
+  min-width: 0;
+}
+button {
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  justify-content: center;
+}
+button:hover {
+  background: var(--pale);
+  color: var(--red);
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+button.link,
+nav button {
+  border: none;
+  background: none;
+  padding: 6px;
+}
+button.link {
+  color: var(--red);
+}
+.primary,
+#jump {
+  background: var(--red);
+  color: #fff;
+  border: 0;
+}
+.primary:hover {
+  background: #a72c0d;
+  color: #fff;
+}
+input {
+  width: 100%;
+}
+input:focus-visible,
+button:focus-visible {
+  outline: 2px solid #de7d53;
+  outline-offset: 2px;
+}
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 350px;
+  gap: 52px;
+  align-items: start;
+  margin-top: 38px;
+}
+h1,
+h2,
+p,
+h3 {
+  margin: 0;
+}
+h1 {
+  font-size: clamp(26px, 3vw, 36px);
+  letter-spacing: -1.4px;
+  line-height: 1.2;
+}
+h2 {
+  font-size: 21px;
+  letter-spacing: -0.65px;
+}
+h3 {
+  font-size: 16px;
+}
+small,
+#mode,
+#prefs,
+#cap,
+footer {
+  font-size: 13px;
+  color: var(--muted);
+}
+.row,
+.headline {
+  justify-content: space-between;
+}
+#mode {
+  white-space: nowrap;
+}
+#log {
+  max-height: 300px;
+  overflow: auto;
+}
+#log:not(:empty) {
+  margin-top: 16px;
+}
+.bubble {
+  padding: 12px 15px;
+  background: #f5f4f0;
+  border-radius: 13px 13px 13px 3px;
+  max-width: 90%;
+  width: fit-content;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.mine {
+  margin-left: auto;
+  background: #ffede3;
+  border-radius: 13px 13px 3px 13px;
+}
+#chat {
+  margin: 20px 0 12px;
+  border: 1px solid #c9c6be;
+  padding: 7px;
+  border-radius: 14px;
+  box-shadow: 0 3px 8px #2a1b0909;
+}
+#chat:focus-within {
+  border-color: #c43c17;
+}
+#chat input {
+  border: 0;
+  outline: none;
+  font-size: 16px;
+}
+#chat button {
+  padding: 12px;
+}
+.chips {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.chips button {
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 22px;
+  padding: 7px 12px;
+}
+.sectiontitle {
+  margin: 32px 0 14px;
+}
+#cuisines {
+  display: flex;
+  gap: 18px;
+  overflow: auto;
+  padding: 2px 1px 9px;
+  scrollbar-width: thin;
+}
+#cuisines button {
+  display: block;
+  padding: 0;
+  border: 0;
+  flex: none;
+  font-weight: 500;
+  font-size: 13px;
+  background: none;
+}
+.photo {
+  background-image: url("/assets/food.png");
+  background-size: 300% 300%;
+  width: 90px;
+  height: 90px;
+  border-radius: 50%;
+  margin: 3px auto 8px;
+  background-color: #efece6;
+}
+.active .photo {
+  outline: 2px solid var(--red);
+  outline-offset: 2px;
+}
+.active {
+  color: var(--red);
+}
+#sort {
+  padding: 7px;
+  font-size: 13px;
+}
+#find {
+  font-size: 14px;
+  background: #fafaf8;
+}
+#stores {
+  margin-top: 8px;
+}
+.venue {
+  border-bottom: 1px solid var(--border);
+  padding: 18px 0;
+}
+.venue summary {
+  list-style: none;
+  cursor: pointer;
+}
+.venue summary:after {
+  content: "⌄";
+  padding: 4px 10px;
+  font-size: 19px;
+}
+.venue[open] summary:after {
+  content: "⌃";
+}
+.grow {
+  flex: 1;
+}
+.stars {
+  color: var(--green);
+  font-weight: 700;
+}
+.dish {
+  border-top: 1px solid var(--border);
+  padding: 14px 0;
+  margin-top: 12px;
+}
+.dish small,
+aside small {
+  display: block;
+  margin-top: 4px;
+}
+.dish button {
+  color: var(--red);
+  padding: 7px 17px;
+}
+aside,
+dialog {
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow: 0 6px 24px #3c301308;
+  padding: 23px;
+  background: white;
+  color: inherit;
+}
+aside {
+  position: sticky;
+  top: 18px;
+  max-height: 94vh;
+  overflow: auto;
+}
+#prefs {
+  margin-top: 8px;
+}
+#basket {
+  margin: 18px 0;
+}
+#basket .empty {
+  text-align: center;
+  padding: 20px 0 28px;
+}
+#basket svg {
+  display: block;
+  width: 55px;
+  height: 55px;
+  margin: 0 auto 15px;
+  stroke-width: 1.15;
+  color: #9d9281;
+}
+#sum {
+  font-size: 18px;
+  font-weight: 650;
+}
+#cap {
+  margin: 5px 0 16px;
+}
+#actions button {
+  width: 100%;
+  margin-top: 7px;
+}
+#share button {
+  width: 100%;
+  margin-top: 10px;
+}
+#live:not(:empty) {
+  color: var(--green);
+  background: #eef7ef;
+  padding: 12px;
+  margin-top: 12px;
+  border-radius: 8px;
+}
+#debug {
+  border-top: 1px solid var(--border);
+  margin-top: 17px;
+  padding-top: 16px;
+  font-size: 13px;
+  color: var(--muted);
+}
+summary {
+  cursor: pointer;
+}
+#trace {
+  overflow-wrap: anywhere;
+  font: 12px/1.7 monospace;
+  margin-top: 9px;
+}
+dialog {
+  width: min(460px, 96%);
+}
+dialog::backdrop {
+  background: #231a1266;
+}
+dialog label {
+  display: block;
+  font-size: 13px;
+  margin: 8px 0;
+  min-width: 0;
+}
+dialog input,
+dialog select {
+  margin-top: 5px;
+  width: 100%;
+}
+#warn {
+  color: var(--red);
+}
+dialog .chips {
+  margin-top: 12px;
+}
+footer {
+  margin: 55px auto 80px;
+}
+#notice,
+#jump {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 92vw;
+  border-radius: 12px;
+  padding: 13px 20px;
+}
+#notice {
+  background: var(--ink);
+  color: white;
+  z-index: 10;
+}
+#jump {
+  display: none;
+}
+@media (max-width: 900px) {
+  main {
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 24px;
+  }
+  nav,
+  main,
+  footer {
+    padding: 0 20px;
+  }
+  #mode {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  nav {
+    height: 62px;
+    gap: 6px;
+  }
+  .logo {
+    font-size: 25px;
+  }
+  #address {
+    padding-left: 8px;
+    gap: 3px;
+  }
+  nav button {
+    font-size: 12px;
+  }
+  nav svg {
+    display: none;
+  }
+  main {
+    display: flex;
+    flex-direction: column;
+    margin-top: 24px;
+  }
+  section,
+  aside {
+    width: 100%;
+  }
+  aside {
+    position: static;
+    max-height: none;
+  }
+  #jump:not([hidden]) {
+    display: flex;
+    white-space: nowrap;
+    width: 91%;
+    box-shadow: 0 4px 16px #5222;
+  }
+  .photo {
+    width: 73px;
+    height: 73px;
+  }
+  .chips button {
+    font-size: 12px;
+    padding: 6px 9px;
+  }
+  .sectiontitle {
+    margin-top: 24px;
+  }
+  h2 {
+    font-size: 18px;
+  }
+  #chat input {
+    padding: 7px;
+  }
+  .venue summary:after {
+    padding: 1px;
+  }
+  .venue small {
+    font-size: 12px;
+  }
+  #address b {
+    max-width: 83px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #stores {
+    max-height: 420px;
+    overflow: auto;
+  }
+}
+.chips {
+  align-items: center;
+  margin-top: 8px;
+}
+#choices button {
+  margin: 6px 0;
+  width: 100%;
+}
+[hidden] {
+  display: none !important;
+}
+dialog p,
+dialog button {
+  margin: 8px 0;
+}
+#cart {
+  scroll-margin-top: 12px;
+}
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+#modal {
+  width: min(480px, 94vw);
+  max-height: 92dvh;
+}
+#identity {
+  margin: 8px 0 16px;
+  color: var(--muted);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.tabs {
+  display: flex;
+  background: #f5f4f0;
+  border-radius: 10px;
+  padding: 4px;
+  margin-bottom: 10px;
+}
+.tabs button {
+  flex: 1;
+  font-size: 13px;
+  margin: 0;
+  padding: 10px 6px;
+  border: 0;
+  background: none;
+}
+.tabs button[aria-pressed="true"] {
+  background: white;
+  box-shadow: 0 1px 4px #24190716;
+  color: var(--red);
+}
+.fields {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  gap: 12px;
+}
+#modal input,
+#modal select {
+  font-size: 15px;
+}
+#modal label,
+#settings p {
+  font-size: 14px;
+  font-weight: 500;
+}
+#settings p {
+  margin: 10px 0 5px;
+}
+#allergy {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+#allergy label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 6px 9px;
+  margin: 0;
+  cursor: pointer;
+}
+#allergy label:has(:checked) {
+  background: #fff3ed;
+  color: #983312;
+  border-color: #e89371;
+}
+#allergy input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--red);
+  margin: 0;
+}
+#submitProfile,
+#reset {
+  width: 100%;
+}
+#warn {
+  margin-top: 14px;
+}
+.thumb {
+  flex: 0 0 62px;
+  height: 62px;
+  border-radius: 12px;
+  background-image: url(/assets/food.png);
+  background-size: 300% 300%;
+}
+.venue summary {
+  gap: 14px;
+}
+.variants {
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  padding-top: 15px;
+}
+.variants[open] {
+  background: #fbfaf8;
+  padding: 14px;
+  border-radius: 10px;
+}
+.variants small {
+  display: block;
+  color: var(--muted);
+}
+.optionCount {
+  color: var(--red);
+  font-weight: 600;
+  font-size: 13px;
+}
+.variants summary:after {
+  display: none;
+}
+.variants[open] .optionCount:after {
+  content: "  −";
+}
+.variants:not([open]) .optionCount:after {
+  content: "  +";
+}
+#fallback {
+  padding: 9px 18px;
+  background: #fff6da;
+  text-align: center;
+}
+#fallback button {
+  display: inline-flex;
+}
+#live:not(:empty) {
+  margin: 0 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+#live progress {
+  flex: 1;
+  min-width: 75px;
+  accent-color: var(--green);
+  height: 9px;
+}
+#live button {
+  margin-left: auto;
+  color: var(--green);
+}
+#live .cancelOrder, #choices .cancelOrder {color:var(--red)}
+#jump.inview {
+  display: none !important;
+}
+#stores {
+  max-height: none;
+  overflow: visible;
+}
+#actions small {
+  display: block;
+  margin-bottom: 8px;
+}
+#cart .chips button {
+  width: 36px;
+  height: 36px;
+  font-size: 17px;
+}
+#log[aria-busy="true"]:after {
+  content: "Genie is checking…";
+  font-size: 13px;
+  color: var(--muted);
+}
+@media (max-width: 600px) {
+  .thumb {
+    flex-basis: 48px;
+    height: 48px;
+  }
+  .venue summary {
+    gap: 8px;
+  }
+  .fields {
+    grid-template-columns: 1.25fr 1fr;
+  }
+  #modal {
+    padding: 17px;
+  }
+  nav {
+    padding: 0 10px;
+    gap: 3px;
+  }
+  nav button {
+    padding: 5px 4px;
+  }
+  #address {
+    padding-left: 4px;
+  }
+  #address b {
+    max-width: 74px;
+  }
+  #stores .dish button {
+    padding: 8px 12px;
+  }
+  .tabs button {
+    font-size: 12px;
+  }
+  #near {
+    font-size: 16px;
+  }
+}
+#notice {
+  width: max-content;
+  max-width: 90vw;
+  bottom: 76px;
+  text-align: center;
+}
+#live {
+  margin-bottom: 10px;
+}
+.variants summary {
+  list-style: none;
+}
+@media (max-width: 760px) {
+  #cuisines {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  #cuisines button {
+    font-size: 12px;
+  }
+  .photo {
+    width: 70px;
+    height: 70px;
+  }
+}
+#dictate[hidden] {
+  display: none;
+}
+#dictate {
+  border: 0;
+  color: var(--muted);
+  background: transparent;
+}
+#dictate:hover {
+  background: var(--pale);
+  color: var(--red);
+}
+#speechStatus:not(:empty) {
+  display: block;
+  margin: 0 0 12px;
+  color: var(--muted);
+}
+#checks details {
+  background: #f3f7f2;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 12px 0;
+  font-size: 14px;
+  line-height: 1.75;
+}
+#checks summary {
+  color: var(--green);
+  font-weight: 600;
+  cursor: pointer;
+}
+#checks details[open] summary {
+  margin-bottom: 6px;
+}
+#chat input {
+  min-width: 0;
+  flex: 1;
+}
+.listen {display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.listen button.link {font-size:13px;padding:6px 0}
+.listen [aria-pressed=true] {font-weight:700}
+#choices a {display:block;font-size:12px;color:inherit;padding:5px}
+
+/* Genie stays closed until the customer requests it. */
+body:has(#conversation:not([hidden])) > #notice {
+  top: 12px;
+  bottom: auto;
+  pointer-events: none;
+}
+#genieOpen, #conversation {
+  position: fixed;
+  z-index: 8;
+  right: 24px;
+  bottom: max(24px, env(safe-area-inset-bottom));
+}
+#genieOpen {
+  border-radius: 99px;
+  padding: 15px 22px;
+  font-size: 16px;
+  box-shadow: 0 5px 18px #63231130;
+}
+#conversation {
+  width: min(416px, calc(100vw - 32px));
+  height: min(600px, calc(100vh - 48px));
+  height: min(600px, calc(100dvh - 48px));
+  background: white;
+  border-radius: 20px;
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 50px #38251426, 0 2px 8px #3825140a;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 16px 16px;
+}
+.genieHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: white;
+  border-bottom: 1px solid var(--border);
+  padding: 14px 0;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.genieHead > div { margin-right: auto; min-width: 0; }
+#conversation #mode {display:block;overflow:hidden;text-overflow:ellipsis}
+#genieClose {border:0;background:var(--pale);border-radius:50%;padding:9px;flex:none}
+#genieCart {white-space:nowrap;flex:none}
+#genieThread {flex: 1 0 110px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin}
+#genieWelcome {background: var(--pale);border-radius:14px 14px 14px 3px;margin:18px 26px 0 0;padding:16px}
+#genieWelcome p {margin-top:4px;color:var(--muted);font-size:14px}
+#conversation #log {max-height:none;overflow:visible}
+#conversation #chat {margin:12px 0 0;gap:4px;padding:5px}
+#conversation #chat button {padding:10px}
+#conversation #chips {margin-top:6px}
+#conversation #chips button {font-size:12px;padding:6px 10px}
+#conversation .listen button {margin:3px 0 0}
+@media(max-width:760px) {
+  #genieOpen {right:14px;bottom: max(14px, env(safe-area-inset-bottom));padding:12px 17px}
+  #jump:not([hidden]):not(.inview) ~ #genieOpen {bottom:calc(82px + env(safe-area-inset-bottom))}
+  #conversation {right:8px;bottom:max(8px,env(safe-area-inset-bottom));width:calc(100vw - 16px);
+    height:min(610px,calc(100dvh - 24px - env(safe-area-inset-bottom)));padding:0 12px 12px}
+  #conversation #chat input {font-size:16px}
+}
+@media(max-height:480px) {
+  #conversation #chips {flex-wrap:nowrap;overflow-x:auto;flex:none}
+  #conversation #chips button {flex:none}
+  .genieHead {padding:6px 0}
+  #genieThread {flex-basis:64px}
+}
+</style>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a class="logo" href="/">twiggy<span>.</span></a>
+        <button id="address">
+          <svg viewBox="0 0 24 24">
+            <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" />
+            <circle cx="12" cy="10" r="3" /></svg
+          ><b id="who">Delivery</b>⌄
+        </button>
+        <button id="past">Orders</button
+        ><button id="account">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="7" r="4" />
+            <path d="M3 21a9 8 0 0 1 18 0" /></svg
+          ><span id="accountName">Profile</span>
+        </button>
+      </nav>
+    </header>
+    <div id="fallback" role="status" hidden></div>
+    <main>
+      <section>
+        <div id="live" aria-live="polite"></div>
+        <div class="headline">
+          <h1>What are you craving?</h1>
+        </div>
+        <div class="row sectiontitle">
+          <h2>Browse by cuisine</h2>
+          <button id="resetFilter" class="link">Show all</button>
+        </div>
+        <div id="cuisines"></div>
+        <div class="row sectiontitle">
+          <h2 id="near">Open nearby</h2>
+          <select aria-label="Sort restaurants" id="sort">
+            <option value="rating">Top rated</option>
+            <option value="time">Fastest delivery</option>
+            <option value="cost">Lowest price</option>
+          </select>
+        </div>
+        <input
+          type="search"
+          id="find"
+          aria-label="Find a dish or restaurant"
+          placeholder="Search dishes and restaurants"
+        />
+        <div id="stores" aria-live="polite">Loading nearby menus…</div>
+      </section>
+      <aside id="cart">
+        <div class="row">
+          <h2>Your basket</h2>
+          <button class="link" id="clear">Clear</button>
+        </div>
+        <div id="prefs"></div>
+        <div id="basket"></div>
+        <div class="row" id="sum"></div>
+        <div id="cap"></div>
+        <div id="checks"></div>
+        <div id="actions"></div>
+        <div id="share"></div>
+
+        <details id="debug">
+          <summary>Genie activity</summary>
+          <div id="trace"></div>
+        </details>
+      </aside>
+    </main>
+    <footer>
+      Demo kitchen · Orders are simulated. Photos illustrate cuisines. Dietary
+      checks use catalogue tags only.
+    </footer>
+    <button id="jump" hidden></button>
+    <button id="genieOpen" type="button" class="primary" aria-controls="conversation" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 19H5l-3 3V8a5 5 0 0 1 5-5h10a5 5 0 0 1 5 5v6a5 5 0 0 1-5 5Z"/><path d="M7.5 9h9M7.5 13h6"/></svg>
+      Chatbot
+    </button>
+        <div id="conversation" role="region" aria-labelledby="genieTitle" hidden>
+          <div class="genieHead">
+            <div><h2 id="genieTitle">Twiggy Genie</h2><span id="mode"></span></div>
+            <button id="genieCart" type="button" class="link" hidden>Basket</button>
+            <button id="genieClose" type="button" aria-label="Close chatbot" title="Close chatbot">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18L18 6"/></svg>
+            </button>
+          </div>
+          <div id="genieThread">
+            <div id="genieWelcome">
+              <b>What are you craving?</b>
+              <p>Tell me your budget, favourite dishes or dietary needs.</p>
+            </div>
+          <div id="log" aria-live="polite"></div>
+          <div id="choices"></div>
+          </div>
+          <form id="chat">
+            <input
+              id="msg"
+              aria-label="Ask Genie"
+              maxlength="600"
+              required
+              placeholder="Ask Genie · Dosa under ₹300"
+              autocomplete="off"
+            /><button
+              type="button"
+              id="dictate"
+              aria-label="Dictate a request"
+              title="Dictate in English"
+              hidden
+            >
+              <svg viewBox="0 0 24 24">
+                <rect x="9" y="2" width="6" height="13" rx="3" />
+                <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8" />
+              </svg></button
+            ><button id="send" type="submit" class="primary" aria-label="Send">
+              <svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7" /></svg>
+            </button>
+          </form>
+          <div class="listen"><button type="button" id="speak" aria-pressed="false" class="link" hidden>Read replies aloud</button>
+          <small role="status" id="speechStatus"></small></div>
+          <div id="chips" class="chips"></div>
+        </div>
+    <dialog id="sheet">
+      <div class="row">
+        <h2 id="title"></h2>
+        <button onclick="this.closest('dialog').close()">Close</button>
+      </div>
+      <div id="body"></div>
+    </dialog>
+    <dialog id="modal" aria-labelledby="profileTitle">
+      <div class="row">
+        <h2 id="profileTitle">Delivery preferences</h2>
+        <button id="close" aria-label="Close">Close</button>
+      </div>
+      <p id="identity"></p>
+      <div class="tabs" id="tabs">
+        <button data-page="save">Preferences</button>
+        <button data-page="login">Log in</button>
+        <button data-page="signup">Sign up</button>
+      </div>
+      <form id="profile">
+        <fieldset id="credentials" hidden disabled>
+          <label
+            >Email<input
+              name="email"
+              type="email"
+              autocomplete="username"
+              required
+          /></label>
+          <label
+            >Password<input
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              required
+              minlength="10"
+              maxlength="128"
+          /></label>
+          <small>Use at least 10 characters for this demo account.</small>
+        </fieldset>
+        <fieldset id="settings">
+          <label
+            >Delivery city<select name="city">
+              <option>Bengaluru</option>
+              <option>Chennai</option>
+              <option>Delhi</option>
+              <option>Hyderabad</option>
+              <option>Mumbai</option>
+              <option>Pune</option>
+            </select></label
+          >
+          <label
+            >Address label<input
+              name="address"
+              maxlength="180"
+              required
+              value="City centre"
+          /></label>
+          <label
+            >Distance calculation<select id="loc">
+              <option value="centre">Use city centre</option>
+              <option value="pin">Use map coordinates</option>
+            </select></label
+          >
+          <div class="fields" id="geo" hidden>
+            <label
+              >Latitude<input
+                name="lat"
+                type="number"
+                step="any"
+                min="-90"
+                max="90"
+            /></label>
+            <label
+              >Longitude<input
+                name="lng"
+                type="number"
+                step="any"
+                min="-180"
+                max="180"
+            /></label>
+          </div>
+          <small id="locationHint"></small>
+          <div class="fields">
+            <label
+              >Diet<select name="diet">
+                <option value="veg">Vegetarian</option>
+                <option value="eggetarian">Eggetarian</option>
+                <option value="nonveg">Non-vegetarian</option>
+                <option value="jain">Jain</option>
+              </select></label
+            >
+            <label
+              >Budget (₹)<input
+                name="budget"
+                required
+                type="number"
+                min="1"
+                max="100000"
+                value="500"
+            /></label>
+          </div>
+          <p>Exclude allergen tags</p>
+          <div id="allergy"></div>
+        </fieldset>
+        <div role="alert" id="warn"></div>
+        <button type="submit" class="primary" id="submitProfile">
+          Save preferences
+        </button>
+      </form>
+      <button id="reset" class="link">Sign out</button>
+    </dialog>
+    <div role="status" id="notice" hidden></div>
+    <script>
+const $ = (id) => document.getElementById(id);
+let token = sessionStorage.token,
+  busy = false,
+  watch;
+function toggleGenie(open) {
+  $("conversation").hidden = !open;
+  $("genieOpen").hidden = open;
+  $("genieOpen").setAttribute("aria-expanded", String(open));
+  if (open) {
+    scrollLog();
+    $("msg").focus({preventScroll: true});
+  } else {
+    $("genieOpen").focus({preventScroll: true});
+  }
+}
+$("genieOpen").onclick = () => toggleGenie(true);
+$("genieClose").onclick = () => toggleGenie(false);
+$("genieCart").onclick = () => {
+  toggleGenie(false);
+  $("cart").scrollIntoView({block:"nearest"});
+};
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && !$("conversation").hidden && !document.querySelector("dialog[open]"))
+    toggleGenie(false);
+});
+function line(text, cls = "bubble") {
+  $("genieWelcome").hidden = true;
+  let node = document.createElement("div");
+  node.className = cls;
+  node.textContent = text;
+  $("log").append(node);
+  scrollLog();
+  return node;
+}
+function scrollLog() {
+  const thread = $("genieThread");
+  thread.scrollTop = thread.scrollHeight;
+}
+async function api(path, data) {
+  let res = await fetch("/api/" + path, {
+    method: data ? "POST" : "GET",
+    headers: {
+      Authorization: "Bearer " + token,
+      "Content-Type": "application/json",
+    },
+    body: data ? JSON.stringify(data) : undefined,
+  });
+  if (res.status === 401 && path !== "login") {
+    sessionStorage.removeItem("token");
+    throw Error(
+      "Session expired. Refresh to start a guest session or log back in.",
+    );
+  }
+  if (!res.ok) {
+    let err = await res.json();
+    throw Error(
+      err.detail?.[0]?.msg || err.detail || err.error || "Check profile",
+    );
+  }
+  return res.json();
+}
+let profile,
+  stores = [],
+  filter = "",
+  timer,
+  groupTimer;
+const names = [
+  "South Indian",
+  "Biryani",
+  "North Indian",
+  "Chinese",
+  "Street Food",
+  "Desserts",
+  "Healthy",
+  "Seafood",
+];
+function node(parent, tag, text, cls = "") {
+  const n = document.createElement(tag);
+  n.className = cls;
+  n.textContent = text;
+  parent.append(n);
+  return n;
+}
+function btn(parent, text, click, cls = "") {
+  const b = node(parent, "button", text, cls);
+  b.type = "button";
+  b.onclick = async () => {
+    if (busy) return;
+    b.disabled = true;
+    try {
+      await click();
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      b.disabled = false;
+    }
+  };
+  return b;
+}
+function notify(text) {
+  clearTimeout(timer);
+  const dialog = document.querySelector("dialog[open]");
+  if (dialog) dialog.append($("notice"));
+  else document.body.append($("notice"));
+  $("notice").hidden = false;
+  $("notice").textContent = text;
+  timer = setTimeout(() => ($("notice").hidden = true), 4000);
+}
+function sheet(title) {
+  $("title").textContent = title;
+  $("body").replaceChildren();
+  $("sheet").showModal();
+  return $("body");
+}
+let menuError = "";
+async function browse() {
+  const reset = $("resetFilter");
+  reset.disabled = true;
+  reset.textContent = "Loading…";
+  try {
+    await loadRestaurants();
+  } catch (error) {
+    menuError = "Could not refresh restaurants. " + error.message;
+    if (stores.length) notify(menuError);
+    else list();
+  } finally {
+    reset.disabled = false;
+    reset.textContent = stores.length ? "Show all" : "Retry";
+  }
+}
+async function loadRestaurants() {
+  const r = await api(
+    "commerce/search_restaurants?limit_per_restaurant=25",
+    [],
+  );
+  if (!r.ok || !Array.isArray(r.restaurants))
+    throw Error(r.error || "Invalid menu response");
+  menuError = "";
+  stores = r.restaurants;
+  $("cuisines").replaceChildren();
+  for (let [i, name] of names.entries()) {
+    if (!stores.some((s) => s.cuisine === name)) continue;
+    const b = btn($("cuisines"), name, () => {
+      filter = filter === name ? "" : name;
+      list();
+    });
+    const pic = document.createElement("div");
+    pic.className = "photo";
+    pic.style.backgroundPosition =
+      (i % 3) * 50 + "% " + Math.floor(i / 3) * 50 + "%";
+    b.prepend(pic);
+  }
+  list();
+}
+function list() {
+  const search = $("find").value.toLowerCase().trim();
+  for (let b of $("cuisines").children)
+    b.classList.toggle("active", filter === b.textContent);
+  const visible = stores
+    .filter((s) => !filter || s.cuisine === filter)
+    .map((s) => {
+      const dishes = s.dishes.filter((d) =>
+        (s.name + " " + s.cuisine + " " + d.name)
+          .toLowerCase()
+          .includes(search),
+      );
+      return {
+        ...s,
+        dishes,
+        time: Math.min(...dishes.map((d) => d.eta)),
+        cost: Math.min(...dishes.map((d) => d.price)),
+      };
+    })
+    .filter((s) => s.dishes.length);
+  const sort = $("sort").value;
+  visible.sort((a, b) =>
+    sort === "rating" ? b.rating - a.rating : a[sort] - b[sort],
+  );
+  $("near").textContent =
+    (filter || "Open nearby") + " (" + visible.length + ")";
+  $("stores").replaceChildren();
+  const elsewhere = filter && search && !visible.length && stores.find(
+    (store) => store.name.toLowerCase() === search && store.cuisine !== filter,
+  );
+  if (elsewhere) {
+    node($("stores"), "p", elsewhere.name + " is listed under " + elsewhere.cuisine + ". Your current filter is " + filter + ".");
+    btn($("stores"), "Show " + elsewhere.name, () => {
+      filter = "";
+      list();
+    }, "link");
+  } else if (!visible.length)
+    node(
+      $("stores"),
+      "p",
+      menuError ||
+        (stores.length
+          ? "No matches. Select Show all to clear the search and cuisine."
+          : profile?.lat != null
+            ? "No matches. Check your saved latitude and longitude in Profile. Leave both blank to use the city centre."
+            : "No restaurants returned. Check your city and budget in Profile, then retry."),
+    );
+  if (!stores.length && !menuError && profile) {
+    const panel = $("stores");
+    if (profile.lat != null) {
+      const reset = btn(
+        panel,
+        "Use " + profile.city + " city centre",
+        async () => {
+          reset.disabled = true;
+          try {
+            const current = await api("profile");
+            if (current.city !== profile.city)
+              throw Error("City changed. Refresh first.");
+            await api("profile", { ...current, lat: null, lng: null });
+            const saved = await api("profile");
+            if (saved.lat != null || saved.lng != null)
+              throw Error("The server did not clear the saved coordinates.");
+            location.reload();
+          } catch (error) {
+            node(panel, "p", error.message);
+            reset.disabled = false;
+          }
+        },
+        "primary",
+      );
+      reset.style.margin = "14px 0";
+      node(
+        panel,
+        "small",
+        "This clears the saved map coordinates only. Your account, diet and budget stay the same.",
+      );
+    }
+    const info = node(panel, "details", "");
+    node(info, "summary", "Menu diagnostics");
+    node(
+      info,
+      "p",
+      profile.city +
+        " · " +
+        profile.diet +
+        " · ₹" +
+        profile.budget +
+        " · " +
+        (profile.lat == null ? "City centre" : "Custom coordinates") +
+        " · API returned 0 restaurants.",
+    );
+    fetch("/health", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((h) => {
+        node(
+          info,
+          "p",
+          "Catalogue: " +
+            h.restaurants +
+            " restaurants, " +
+            h.dishes +
+            " dishes.",
+        );
+      })
+      .catch(() => node(info, "p", "Server health check failed."));
+  }
+  for (const s of visible) {
+    const card = node($("stores"), "details", "", "venue");
+    const title = node(card, "summary", "", "row"),
+      txt = node(title, "div", "", "grow");
+    const photo = document.createElement("div"),
+      ix = names.indexOf(s.cuisine);
+    photo.className = "thumb";
+    photo.style.backgroundPosition =
+      (ix % 3) * 50 + "% " + Math.floor(ix / 3) * 50 + "%";
+    title.prepend(photo);
+    node(txt, "h3", s.name);
+    node(
+      txt,
+      "small",
+      s.cuisine + " · From ₹" + s.cost + " · " + s.time + " min or more",
+    );
+    node(title, "span", "★ " + s.rating.toFixed(1), "stars");
+    card.ontoggle = () => {
+      if (!card.open || card.children.length > 1) return;
+      grouped(card, s.dishes, async (d) => {
+        const r = await api("commerce/add_to_cart?dish_id=" + d.id, {});
+        if (!r.ok) throw Error(r.error);
+        render(r);
+        notify(d.name + " added. Review your basket before ordering.");
+      });
+    };
+  }
+}
+function grouped(parent, dishes, action) {
+  const groups = new Map();
+  for (const d of dishes) {
+    const key = d.name.trim().toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(d);
+  }
+  for (const group of groups.values()) {
+    group.sort(
+      (a, b) => a.price - b.price || a.eta - b.eta || b.rating - a.rating,
+    );
+    const first = group[0];
+    if (group.length === 1) {
+      dish(parent, first, () => action(first));
+      continue;
+    }
+    const details = node(parent, "details", "", "variants");
+    const label = node(details, "summary", "", "row");
+    const desc = node(label, "div", "", "grow");
+    node(desc, "strong", first.name);
+    const times = group.map((d) => d.eta);
+    const time =
+      Math.min(...times) === Math.max(...times)
+        ? times[0]
+        : Math.min(...times) + "–" + Math.max(...times);
+    node(desc, "small", "From ₹" + first.price + " · " + time + " min");
+    node(label, "span", group.length + " options", "optionCount");
+    for (const d of group) dish(details, d, () => action(d), true);
+  }
+}
+function dish(parent, d, action, variant = false) {
+  const row = node(parent, "div", "", "dish row"),
+    block = node(row, "div", "", "grow");
+  node(
+    block,
+    "strong",
+    variant
+      ? "₹" + d.price + " · ★ " + d.rating.toFixed(1) + " · " + d.id
+      : d.name,
+  );
+  node(
+    block,
+    "small",
+    (variant ? "" : "₹" + d.price + " · ") +
+      d.eta +
+      " min · " +
+      d.veg_type +
+      " · Spice " +
+      d.spice_level +
+      "/5",
+  );
+  node(
+    block,
+    "small",
+    "Allergens: " + (d.allergens.join(", ") || "none listed"),
+  );
+  btn(row, "Add", action).setAttribute(
+    "aria-label",
+    "Add " + d.name + " ₹" + d.price + " " + d.id,
+  );
+}
+function render(cart, kind) {
+  const basket = $("basket"),
+    act = $("actions");
+  for (let id of [
+    "checks",
+    "actions",
+    "share",
+    "basket",
+    "sum",
+    "cap",
+    "chips",
+    "choices",
+  ])
+    $(id).replaceChildren();
+  const items = cart.items || [],
+    has = items.length > 0;
+  $("clear").hidden = !has;
+  $("genieCart").hidden = !has;
+  $("genieCart").textContent = "Basket · ₹" + cart.total;
+  $("jump").hidden = !has;
+  $("jump").textContent = "View basket   ·   ₹" + cart.total;
+  if (!has) {
+    basket.innerHTML =
+      '<div class="empty"><svg viewBox="0 0 40 40"><path d="m5 16 4 18h22l4-18M2 16h36M11 16 17 5m12 11L23 5M15 21l1 8m9-8-1 8M20 21v8"/></svg><b>Nothing in your basket yet</b><small>Ask Genie or add a dish from a menu.</small></div>';
+  } else {
+    node(basket, "h3", items[0].restaurant);
+    for (let d of items) {
+      const row = node(basket, "div", "", "dish"),
+        top = node(row, "div", "", "row");
+      node(top, "b", d.name);
+      node(row, "small", d.id + " · ₹" + d.price + " each");
+      node(top, "strong", "₹" + d.subtotal);
+      node(
+        row,
+        "small",
+        d.veg_type + " · Spice " + d.spice_level + "/5 · " + d.eta + " min",
+      );
+      node(
+        row,
+        "small",
+        "Allergens: " + (d.allergens.join(", ") || "none listed"),
+      );
+      const ctl = node(row, "div", "", "chips");
+      async function change(q) {
+        const res = await api(
+          "commerce/edit_cart?dish_id=" + d.id + "&quantity=" + q,
+          {},
+        );
+        if (!res.ok) throw Error(res.error);
+        render(res);
+      }
+      btn(ctl, "−", () => change(d.quantity - 1));
+      node(ctl, "span", d.quantity);
+      btn(ctl, "+", () => change(d.quantity + 1));
+    }
+    node($("sum"), "span", "Total");
+    node($("sum"), "b", "₹" + cart.total);
+    const lim = cart.limits || {};
+    $("cap").textContent =
+      "₹" +
+      (Math.min(profile.budget, lim.max_total ?? profile.budget) - cart.total) +
+      " left in budget · " +
+      cart.eta +
+      " min" +
+      (lim.max_eta < 10000 ? " / " + lim.max_eta + " min limit" : "") +
+      (lim.exclude_allergens?.length
+        ? " · Excluding " + lim.exclude_allergens.join(", ")
+        : "") +
+      (lim.diet ? " · " + lim.diet : "");
+    if (kind === "preview" || kind === "second") {
+      const proof = node($("checks"), "details", "");
+      const exclusions = [
+        ...new Set([...profile.allergens, ...(lim.exclude_allergens || [])]),
+      ];
+      node(proof, "summary", "How this basket fits");
+      node(
+        proof,
+        "div",
+        "₹" +
+          cart.total +
+          " of ₹" +
+          Math.min(profile.budget, lim.max_total ?? profile.budget) +
+          " allowed",
+      );
+      node(
+        proof,
+        "div",
+        "Catalogue diet · " +
+          [...new Set([profile.diet, lim.diet].filter(Boolean))].join(" + "),
+      );
+      if (exclusions.length)
+        node(
+          proof,
+          "div",
+          "Excluded tags · " + exclusions.join(", ").replaceAll("_", " "),
+        );
+      node(
+        proof,
+        "div",
+        "Longest prep and travel estimate · " + cart.eta + " min",
+      );
+      node(
+        proof,
+        "small",
+        "Based on menu tags. Kitchen cross-contact is unknown.",
+      );
+      node(
+        act,
+        "small",
+        "Deliver to " +
+          profile.address +
+          ", " +
+          profile.city +
+          " · " +
+          cart.eta +
+          " min",
+      );
+    }
+    if (kind === "preview")
+      btn(act, "Confirm order · ₹" + cart.total, () => send("yes"), "primary");
+    else if (kind === "second")
+      btn(
+        act,
+        "Approve high value · ₹" + cart.total,
+        () => send("yes " + cart.total),
+        "primary",
+      );
+    else btn(act, "Review basket", () => send("preview"), "primary");
+    btn($("share"), "Invite friends", invite, "link");
+  }
+  for (const t of has
+    ? items.length === 1
+      ? ["Make it two", "What else can I add?", "Less spicy", "Something cheaper", "Preview"]
+      : ["What else can I add?", "How much is left?", "Preview"]
+    : [
+        "Spicy under ₹300 in 30 min",
+        "Suggest a meal",
+        "Weather picks",
+        ...(hasPast ? ["My usual"] : []),
+      ])
+    btn($("chips"), t, () => send(t));
+}
+async function invite() {
+  const { code } = await api("group/invite", {});
+  const body = sheet("Order together");
+  node(
+    body,
+    "p",
+    "Friends in your city can add dishes for 15 minutes. Review the basket to close invitations. Only you can place the order.",
+  );
+  const url = node(body, "input", "");
+  url.readOnly = true;
+  url.value = location.origin + "/#join=" + code;
+  btn(
+    body,
+    "Copy invite",
+    async () => {
+      url.select();
+      try {
+        await navigator.clipboard.writeText(url.value);
+        url.select();
+      } catch {}
+    },
+    "primary",
+  );
+  btn(body, "End invitation", async () => {
+    await api("group/close", {});
+    $("sheet").close();
+    clearInterval(groupTimer);
+  });
+  render(await api("commerce/view_cart", {}));
+  clearInterval(groupTimer);
+  const until = Date.now() + 900000;
+  groupTimer = setInterval(async () => {
+    if (Date.now() > until) return clearInterval(groupTimer);
+    if (!busy) render(await api("commerce/view_cart", {}));
+  }, 4000);
+}
+async function join(code) {
+  const data = await api("group/menu", { code });
+  const b = sheet("Join · " + data.restaurant);
+  node(
+    b,
+    "small",
+    "Add a dish to your friend’s basket. Your own basket stays separate.",
+  );
+  if (!data.choices.length) node(b,"p","No additions fit both profiles and the remaining shared budget.");
+  grouped(b, data.choices, async (d) => {
+    await api("group/add", { code, dish_id: d.id, quantity: 1 });
+    $("sheet").close();
+    location.hash = "";
+    notify("Added to the shared basket.");
+  });
+}
+async function cancelOrder(id, prompt) {
+  if (!confirm(prompt)) return;
+  const result = await api("commerce/cancel_order?order_id=" + encodeURIComponent(id), {});
+  if ($("sheet").open) $("sheet").close();
+  notify(result.ok ? "Order cancelled" : result.error || "Could not cancel this order");
+}
+async function past() {
+  const list = await api("history"),
+    b = sheet("Recent orders");
+  if (!list.length) node(b, "p", "No orders yet.");
+  for (const x of list) {
+    const block = node(b, "div", "", "dish");
+    node(block, "b", x.items[0].restaurant + " · ₹" + x.total);
+    node(
+      block,
+      "p",
+      x.items.map((d) => d.quantity + " × " + d.name).join(", "),
+    );
+    node(
+      block,
+      "small",
+      new Date(x.created * 1000).toLocaleString() +
+        " · " +
+        x.status.replaceAll("_", " "),
+    );
+    for (const [event, state] of Object.entries(x.notifications || {})) {
+      const label = {PLACED: "Order email", DELIVERED: "Arrival email", CANCELLED: "Cancellation email"}[event] || event;
+      node(block, "small", label + " · " + (state === "sent" ? "accepted by Gmail" : state));
+    }
+    if (["PLACED", "ACCEPTED"].includes(x.status))
+      btn(block, "Cancel this order", () =>
+        cancelOrder(x.order_id, "Cancel the ₹" + x.total + " order from " + x.items[0].restaurant + "?"));
+
+  }
+}
+async function start() {
+  if (!token) {
+    token = (
+      await api("eval/token", {
+        city: "Bengaluru",
+        budget: 500,
+        diet: "veg",
+        allergens: ["peanut"],
+      })
+    ).token;
+    sessionStorage.token = token;
+  }
+  profile = await api("profile");
+  $("accountName").textContent = profile.email ? "Account" : "Guest";
+  $("who").textContent = profile.city;
+  $("prefs").textContent = [
+    profile.address,
+    profile.diet,
+    "₹" + profile.budget + " limit",
+    profile.allergens.length ? "Avoid " + profile.allergens.join(", ") : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if (profile.location_fallback) {
+    $("fallback").hidden = false;
+    node(
+      $("fallback"),
+      "span",
+      "Your saved pin is outside " +
+        profile.city +
+        ". Estimates now use the city centre.",
+    );
+    btn($("fallback"), "Update location", () => openProfile("save"), "link");
+  }
+  const pastOrders = await api("history");
+  hasPast = pastOrders.some((o) => o.status !== "CANCELLED");
+  const current = pastOrders.find(
+    (o) => !["CANCELLED", "DELIVERED"].includes(o.status),
+  );
+  if (current)
+    updates(current.order_id).catch(() =>
+      notify("Open Orders for current status."),
+    );
+  const status = await fetch("/health").then((r) => r.json());
+  $("mode").textContent = status.planner === "local"
+      ? "Genie · Local rules"
+      : "Genie · " + (status.model || "Model") + " configured";
+  render(await api("commerce/view_cart", {}));
+  await browse();
+  if (sessionStorage.flash) {
+    notify(sessionStorage.flash);
+    sessionStorage.removeItem("flash");
+  }
+  if (location.hash.startsWith("#join=")) await join(location.hash.slice(6));
+}
+async function updates(id) {
+  watch?.abort();
+  watch = new AbortController();
+  const signal = watch.signal;
+  let previous;
+  function show(stage) {
+      if (stage === previous || signal.aborted) return;
+      previous = stage;
+      const labels = {
+        PLACED: "Order placed",
+        ACCEPTED: "Restaurant accepted",
+        PREPARING: "Preparing your meal",
+        OUT_FOR_DELIVERY: "Out for delivery",
+        DELIVERED: "Delivered",
+        CANCELLED: "Cancelled",
+      };
+      $("live").replaceChildren();
+      node($("live"), "strong", labels[stage] || stage);
+      const step = Object.keys(labels).indexOf(stage);
+      if (step >= 0 && step < 5) {
+        const progress = node($("live"), "progress", "");
+        progress.max = 5;
+        progress.value = step + 1;
+        progress.setAttribute("aria-label", "Order progress");
+      }
+      $("chatCancel")?.remove();
+      if (stage === "PLACED" || stage === "ACCEPTED") {
+        const cancel = () => cancelOrder(id, "Cancel this order? This cannot be undone.");
+        btn($("live"), "Cancel order", cancel, "link").classList.add("cancelOrder");
+        const chatCancel = btn($("choices"), "Cancel order", cancel);
+        chatCancel.id = "chatCancel";
+        chatCancel.classList.add("cancelOrder");
+      }
+      btn($("live"), "Orders", past, "link");
+      line("Order · " + (labels[stage] || stage));
+  }
+  const health = await fetch("/health", {signal}).then(r => r.json());
+  if (health.tracking === "poll") {
+    while (!signal.aborted) {
+      const result = await api("commerce/track_order?order_id=" + encodeURIComponent(id), {});
+      if (!result.ok) throw Error("Order unavailable");
+      show(result.status);
+      if (["DELIVERED","CANCELLED"].includes(result.status)) break;
+      await new Promise(resolve => setTimeout(resolve, 3000));
+    }
+    return;
+  }
+  const r = await fetch("/api/events/" + id, {
+    headers: { Authorization: "Bearer " + token }, signal,
+  });
+  if (!r.ok) throw Error("Order stream unavailable");
+  let buffer = "";
+  for await (let part of r.body.pipeThrough(new TextDecoderStream())) {
+    buffer += part;
+    let data = buffer.split("\n\n");
+    buffer = data.pop();
+    for (let entry of data) show(entry.slice(6));
+  }
+}
+async function send(text) {
+  if (busy || !text) return;
+  if (text.toLowerCase().trim() === "weather picks" && !confirm("Check Open-Meteo using only the centre of " + profile.city + "?")) return;
+  if (readAloud) speechSynthesis.cancel();
+  $("speechStatus").textContent = "";
+  $("choices").replaceChildren();
+  clearInterval(groupTimer);
+  busy = true;
+  line(text, "bubble mine");
+  $("log").setAttribute("aria-busy", "true");
+  $("mode").dataset.previous = $("mode").textContent;
+  $("mode").textContent = "Checking…";
+  $("msg").value = "";
+  $("send").disabled = true;
+  try {
+    const r = await fetch("/api/chat", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + token,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ text }),
+    });
+    if (r.status === 429) throw Error("Demo busy. Try again shortly.");
+    if (!r.ok) throw Error("Please log in again.");
+    let buffer = "",
+      reply;
+    for await (let part of r.body.pipeThrough(new TextDecoderStream())) {
+      buffer += part;
+      let rows = buffer.split("\n");
+      buffer = rows.pop();
+      for (let raw of rows) {
+        let x = JSON.parse(raw);
+        if (x.tool)
+          node(
+            $("trace"),
+            "div",
+            (x.ok ? "✓ " : "× ") +
+              x.tool +
+              " · " +
+              x.ms +
+              " ms " +
+              (x.error || x.args.dish_id || x.args.query || ""),
+          );
+        if (x.word) {
+          reply ??= line("");
+          reply.textContent += x.word;
+          scrollLog();
+        }
+        if (x.kind) {
+          if (x.planner)
+            $("mode").textContent = x.planner.mode === "model_error"
+              ? "Genie · Model unavailable"
+              : "Genie · " + (x.planner.model || "Local rules");
+          if (x.planner?.model)
+            node(
+              $("trace"),
+              "div",
+              x.planner.mode === "model_error"
+                ? "Model output could not be validated"
+                : x.planner.model + " · " + x.planner.inference_ms + " ms" +
+                    (x.planner.function ? " · " + x.planner.function : "") +
+                    " · " +
+                    (x.planner.input_tokens ?? "—") +
+                    " input / " +
+                    (x.planner.output_tokens ?? "—") +
+                    " output tokens",
+            );
+          if (x.planner) $("mode").dataset.previous = $("mode").textContent;
+          if (!reply) line(x.message);
+          speakReply(x.message);
+          if (/Open-Meteo/.test(x.message)) {
+            const source = node($("choices"), "a", "Weather by Open-Meteo");
+            source.href = "https://open-meteo.com/";
+            source.target = "_blank";
+            source.rel = "noopener noreferrer";
+          }
+          if (x.kind === "placed") hasPast = true;
+          if (x.cart) render(x.cart, x.kind);
+          if (x.kind === "proposal")
+            btn($("choices"), "Apply change", () => send("apply change"));
+          if (x.receipt?.order_id) updates(x.receipt.order_id).catch(() => {});
+          for (const [i, o] of (x.options || []).entries())
+            btn(
+              $("choices"),
+              o.name + " · ₹" + o.total + " · " + o.eta + " min",
+              () => send("option " + (i + 1)),
+            );
+          if (x.kind === "second")
+            notify("Review the total before a second approval.");
+        }
+      }
+    }
+  } catch (e) {
+    line(e.message);
+  } finally {
+    busy = false;
+    $("mode").textContent = $("mode").dataset.previous;
+    $("log").setAttribute("aria-busy", "false");
+    $("send").disabled = false;
+    scrollLog();
+  }
+}
+$("find").oninput = list;
+$("sort").onchange = list;
+$("resetFilter").onclick = async () => {
+  filter = "";
+  $("find").value = "";
+  $("sort").value = "rating";
+  await browse();
+  if (!menuError && stores.length)
+    notify("Showing all " + stores.length + " matching restaurants.");
+};
+$("clear").onclick = () => {
+  if (confirm("Remove all items from your basket?")) send("clear");
+};
+$("jump").onclick = () => $("cart").scrollIntoView({ behavior: "smooth" });
+$("past").onclick = () => past().catch((e) => notify(e.message));
+$("address").onclick = () => openProfile("save");
+$("chat").onsubmit = (e) => {
+  e.preventDefault();
+  send($("msg").value.trim());
+};
+// Dictation creates a draft. It never sends a message or approves an order.
+let readAloud = false;
+const speechToggle = $("speak");
+function speakReply(text) {
+  if (!readAloud || !text) return;
+  try {
+    const msg = new SpeechSynthesisUtterance(text.replaceAll("₹", " rupees "));
+    msg.lang = "en-IN";
+    msg.onerror = e => {
+      if (!["interrupted", "canceled"].includes(e.error)) $("speechStatus").textContent = "Speech unavailable. Check browser voices.";
+    };
+    speechSynthesis.speak(msg);
+  } catch { $("speechStatus").textContent = "Speech unavailable in this browser."; }
+}
+if (window.speechSynthesis && window.SpeechSynthesisUtterance) {
+  speechToggle.hidden = false;
+  speechToggle.onclick = () => {
+    readAloud = !readAloud;
+    speechToggle.setAttribute("aria-pressed", String(readAloud));
+    speechToggle.textContent = readAloud ? "Stop reading" : "Read replies aloud";
+    speechSynthesis.cancel();
+    if (readAloud) speakReply([...$("log").querySelectorAll(".bubble:not(.mine)")].pop()?.textContent || "Voice replies on.");
+  };
+  window.addEventListener("pagehide", () => speechSynthesis.cancel());
+}
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (Recognition && window.isSecureContext) {
+  const mic = $("dictate"),
+    field = $("msg"),
+    status = $("speechStatus");
+  mic.hidden = false;
+  let permission = false;
+  mic.onclick = () => {
+    if (busy) return;
+    if (
+      !permission &&
+      !confirm(
+        "Your browser may send audio to its speech service. Start English dictation and review the text before sending?",
+      )
+    )
+      return;
+    permission = true;
+    const rec = new Recognition();
+    rec.lang = "en-IN";
+    rec.interimResults = false;
+    rec.onresult = (event) => {
+      field.value = (field.value + " " + event.results[0][0].transcript)
+        .trim()
+        .slice(0, 600);
+      status.textContent =
+        "Review quantities, allergens and budget before sending.";
+      field.focus();
+    };
+    rec.onerror = () => {
+      status.textContent =
+        "Dictation unavailable. Check microphone access or type instead.";
+    };
+    rec.onend = () => {
+      mic.disabled = false;
+      if (status.textContent === "Listening…")
+        status.textContent = "Nothing heard. Try again or type.";
+    };
+    try {
+      mic.disabled = true;
+      status.textContent = "Listening…";
+      rec.start();
+    } catch {
+      mic.disabled = false;
+      status.textContent = "Please type your request.";
+    }
+  };
+}
+let page = "save",
+  hasPast = false;
+const form = $("profile");
+const fields = form.elements;
+for (const tag of [
+  "peanut",
+  "tree_nut",
+  "dairy",
+  "egg",
+  "gluten",
+  "soy",
+  "shellfish",
+]) {
+  const l = node($("allergy"), "label", "");
+  const box = node(l, "input", "");
+  box.type = "checkbox";
+  box.name = "allergens";
+  box.value = tag;
+  node(l, "span", tag.replace("_", " "));
+}
+function locationMode() {
+  const manual = $("loc").value === "pin";
+  $("geo").hidden = !manual;
+  for (const key of ["lat", "lng"]) {
+    fields[key].disabled = !manual;
+    fields[key].required = manual;
+  }
+  $("locationHint").textContent = manual
+    ? "Both coordinates must be within 75 km of the selected city centre."
+    : "Travel estimates use the centre of " +
+      fields.city.value +
+      ". Your address is a label only.";
+}
+$("loc").onchange = locationMode;
+fields.city.onchange = () => {
+  $("loc").value = "centre";
+  fields.lat.value = "";
+  fields.lng.value = "";
+  locationMode();
+};
+function tab(mode) {
+  page = mode;
+  $("warn").textContent = "";
+  $("profileTitle").textContent = {
+    signup: "Create account",
+    login: "Welcome back",
+    save: "Delivery preferences",
+  }[mode];
+  $("submitProfile").textContent = {
+    signup: "Create account",
+    login: "Log in",
+    save: "Save preferences",
+  }[mode];
+  $("credentials").hidden = $("credentials").disabled = mode === "save";
+  $("settings").hidden = $("settings").disabled = mode === "login";
+  fields.password.autocomplete =
+    mode === "signup" ? "new-password" : "current-password";
+  $("identity").textContent = profile?.email
+    ? "Signed in as " + profile.email + (profile.order_email ? " · Order emails on" : " · Order emails off")
+    : mode === "save"
+      ? "Guest session. Create an account to use these preferences after signing in again."
+      : mode === "login"
+        ? "Use the account you created on this server."
+        : "Your preferences will be copied to a new account. Guest orders stay separate.";
+  $("tabs").hidden = !!profile?.email;
+  $("reset").hidden = !profile?.email;
+  for (const b of $("tabs").children)
+    b.setAttribute("aria-pressed", String(b.dataset.page === mode));
+}
+for (const b of $("tabs").children) b.onclick = () => tab(b.dataset.page);
+function openProfile(mode) {
+  if (!profile) {
+    location.reload();
+    return;
+  }
+  form.reset();
+  for (const k of ["address", "city", "budget", "diet", "lat", "lng"])
+    fields[k].value = profile[k] ?? "";
+  for (const box of form.querySelectorAll("[name=allergens]"))
+    box.checked = profile.allergens.includes(box.value);
+  $("loc").value =
+    profile.lat != null && !profile.location_fallback ? "pin" : "centre";
+  locationMode();
+  tab(mode);
+  $("modal").showModal();
+}
+$("account").onclick = () => openProfile("save");
+$("close").onclick = () => $("modal").close();
+form.onsubmit = async (e) => {
+  e.preventDefault();
+  const data = new FormData(form);
+  const submit = $("submitProfile");
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    const { email, password, ...p } = Object.fromEntries(data);
+    if (page !== "login") {
+      p.allergens = data.getAll("allergens");
+      for (const k of ["lat", "lng"]) p[k] = p[k] ? Number(p[k]) : null;
+    }
+    if (page === "save") {
+      await api("profile", p);
+      const saved = await api("profile");
+      if (saved.city !== p.city || saved.lat !== p.lat || saved.lng !== p.lng)
+        throw Error("Location could not be verified. Please reload.");
+      sessionStorage.flash = "Preferences saved for " + p.city;
+    } else {
+      const r = await api(
+        page,
+        page === "login"
+          ? { email, password }
+          : { email, password, profile: p },
+      );
+      sessionStorage.token = r.token;
+      sessionStorage.flash = page === "login" ? "Signed in" : "Account created";
+    }
+    location.reload();
+  } catch (e) {
+    $("warn").textContent = e.message;
+  } finally {
+    submit.disabled = false;
+  }
+};
+$("reset").onclick = async () => {
+  try {
+    await api("logout", {});
+  } finally {
+    sessionStorage.removeItem("token");
+    location.reload();
+  }
+};
+new IntersectionObserver(([entry]) => {
+  $("jump").classList.toggle("inview", entry.isIntersecting);
+}).observe($("cart"));
+start().catch((e) => {
+  line(e.message);
+  $("stores").textContent = "Refresh the page to retry.";
+});
+</script>
+  </body>
+</html>

@@ -1,0 +1,12 @@
+**
+!requirements.txt
+!*.py
+!index.html
+!assets/
+assets/*
+!assets/food.png
+!data/
+data/*
+!data/restaurants.json
+!data/dishes.json
+!data/intents.json

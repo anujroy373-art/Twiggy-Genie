@@ -1,0 +1,45 @@
+name: Twiggy checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m compileall -q .
+      - run: python -c "from pathlib import Path; print(Path('index.html').read_text().split('<script>')[1].split('</script>')[0])" | node --check
+  catalogue:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python seed.py
+        env:
+          DATA_A: ${{ secrets.DATA_A }}
+          DATA_B: ${{ secrets.DATA_B }}
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix interop --ignore-scripts
+      - run: python verify.py > checks.log
+        env:
+          CHECK_JS: '1'
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: evaluation
+          path: |
+            conversation_results.json
+            results.json
+            mcp_results.json
+            regressions.json
+            pressure.json
