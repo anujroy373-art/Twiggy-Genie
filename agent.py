@@ -514,12 +514,31 @@ def compare_options(s, mem, answer):
                   **option_context(mem))
 
 
+def short_search(s):
+    """Recognize a complete browse request even when the model would ask for a dish."""
+    try:
+        words, _ = read_caps(s)
+    except ValueError:
+        return False
+    words = re.sub(r"\s+", " ", words.replace(",", " ")).strip()
+    cuisine = re.search(rf"\b(?:{CUISINE_WORDS})\b", words, re.I)
+    if not cuisine and not re.search(r"\b(?:spicy|mild)\b", words):
+        return False
+    if cuisine:
+        words = words[:cuisine.start()] + " " + words[cuisine.end():]
+    words = EXCLUSION.sub(" ", words)
+    return all(w in {"i", "want", "would", "like", "some", "something", "any", "in", "and",
+                     "cuisine", "food", "dishes", "meal", "instead", "only", "veg", "jain",
+                     "vegetarian", "eggetarian", "spicy", "mild", "please", "for", "me"}
+               for w in words.split())
+
+
 async def browse_options(s, mem, profile, cart, call, answer):
     # Recognize discovery separately from adding, editing or confirming an order.
     lines = cart.get("items") or []
     previous = mem.get("option_plan") or mem.get("filters") or {}
     context = option_context(mem)
-    follow = bool(mem.get("options") or mem.get("browse_seen"))
+    follow = bool(mem.get("options")) or "browse_seen" in mem
     if re.fullmatch(r"(?:option|choice) ?\d+", s) or re.search(r"\b(?:add|pick|choose|select|order|remove|swap|change|cancel|confirm|yes|haan|replace)\b", s):
         return
     if re.fullmatch(r"(?:the )?(?:first|second|third|one|two|three) option|option (?:one|two|three|first|second|third)", s):
@@ -530,7 +549,7 @@ async def browse_options(s, mem, profile, cart, call, answer):
         return
     intent = BROWSE.search(s) or generic or re.match(r"^(?:(?:can|could) you )?(?:show|list|find|suggest|recommend|browse|give me more|what about|how about) ", s)
     refine = follow and re.match(r"^(?:under |within |below |without |only |cheaper|less spicy|milder|faster|₹|no |avoid |kuch sasta|something cheaper)", s)
-    if not (intent or refine or follow and re.fullmatch(rf"(?:{CUISINE_WORDS})(?: cuisine| food)?(?: instead)?", s, re.I)):
+    if not (intent or refine or (not mem.get("pending") and short_search(s))):
         return
     if s in suggestions.MEALS + suggestions.WEATHER or s in ("show cart", "show my cart", "show basket", "show menu", "show the menu", "suggest a side", "show my basket"):
         return
@@ -563,7 +582,7 @@ async def browse_options(s, mem, profile, cart, call, answer):
     words = re.sub(r"\b(?:apart from|other than|besides|except) (?:this|these|that|those)(?: ones?)?\b", " ", words)
     words = re.sub(r"\b(?:can you|could you|give me|what about|how about|kuch sasta|less spicy|not spicy|highest rated|best rated)\b", " ", words)
     words = BROWSE.sub(" ", MORE.sub(" ", words))
-    fillers = set("show list find suggest recommend browse give me please some a the in of from for and within cuisine food dishes dish meals meal only instead veg vegetarian jain eggetarian spicy mild milder cheaper cheapest fastest faster something anything what dikhao kuch batao".split())
+    fillers = set("show list find suggest recommend browse give me i want would like any please some a the in of from for and within cuisine food dishes dish meals meal only instead veg vegetarian jain eggetarian spicy mild milder cheaper cheapest fastest faster something anything what dikhao kuch batao".split())
     terms = [w for w in words.split() if w not in fillers]
     if any(w not in QUERY_WORDS for w in terms):
         if "from " in s and not cuisines and not named:
@@ -572,7 +591,14 @@ async def browse_options(s, mem, profile, cart, call, answer):
     cuisine = cuisines[0] if cuisines else ("" if terms or named else mem.get("browse_cuisine", ""))
     query = " ".join(terms) if terms or cuisines or named else mem.get("browse_query", "")
     count = previous.get("quantity", 1)
-    limits = shop.tighten(cart.get("limits") or {}, limits_for(previous))
+    # Only an explicit new browsing limit can replace an earlier one. Cart limits still win.
+    earlier = limits_for(previous)
+    if not lines and mem.get("option_plan"):
+        if caps.minutes < 10000:
+            earlier["max_eta"] = caps.minutes
+        if caps.price < 100000:
+            earlier["max_total"] = caps.price
+    limits = shop.tighten(cart.get("limits") or {}, earlier)
     limits = shop.tighten(limits, dict(max_total=min(caps.price, caps.each * count), max_eta=caps.minutes,
                                       diet=diet, exclude_allergens=sorted(exclusions)))
     left = min(profile["budget"], limits["max_total"]) - cart["total"]
@@ -620,13 +646,22 @@ async def browse_options(s, mem, profile, cart, call, answer):
                 diet=limits["diet"], exclude_allergens=limits["exclude_allergens"])
     state = dict(option_plan=plan, browse_seen=sorted(seen), browse_cuisine=cuisine, browse_query=query, browse_store=rid)
     label = " ".join(filter(None, (cuisine, query))) or "food"
+    if search.get("min_spice", 1) >= 4:
+        label = "spicy " + label
+    elif search.get("max_spice", 5) <= 2:
+        label = "mild " + label
     if not options:
         if not pool:
             args = dict(search, restaurant_id=rid, cuisine=cuisine, query=query,
                         max_price=max(0, left // count), max_eta=search_eta,
                         diet=limits["diet"], exclude_allergens=limits["exclude_allergens"])
             reason = dialogue.explain_miss(profile, args, count)
-            return answer("blocked", reason + " Your basket is unchanged. Try another dish or cuisine.", **state)
+            if "quickest matching" in reason:
+                reason = reason.replace("matching " + (query or cuisine or "that request").title(), "matching " + label + " dish")
+                hint = "Try a longer delivery time or another cuisine." if not lines else "Try a different dish."
+            else:
+                hint = "Try another dish or cuisine."
+            return answer("blocked", reason + " Your basket is unchanged. " + hint, **state)
         reason = "No more distinct"
         hint = "Try a different cuisine or dish." if not lines else "Try another dish from this restaurant."
         if old and (generic or s in ("more options", "show more options")):
@@ -634,9 +669,13 @@ async def browse_options(s, mem, profile, cart, call, answer):
             hint = "You can still choose from the previous list."
         return answer("blocked", f"{reason} {label} options in {profile['city']} within ₹{max(0, left)} "
                       f"and your filters. {hint}", **state)
-    names = " · ".join(f"{i}. {count} × {o['name']} at {o['restaurant']} for ₹{o['total']} ({o['eta']} min)"
+    portion = f"{count} × " if count > 1 else ""
+    names = " · ".join(f"{i}. {portion}{o['name']} at {o['restaurant']} for ₹{o['total']} ({o['eta']} min)"
                        for i, o in enumerate(options, 1))
-    return answer("suggestions", f"Here are {label} options in {profile['city']}: {names}. Which would you like?",
+    intro = f"{label} in {profile['city']}"
+    if search_eta < 10000:
+        intro += f" within {search_eta} min"
+    return answer("suggestions", f"Matches for {intro}: {names}. Choose an option number to add it.",
                   options=options, **state)
 
 

@@ -312,6 +312,50 @@ class Features(unittest.TestCase):
         self.c = httpx.Client(base_url=BASE, headers=fresh(budget=1200), timeout=60)
         self.addCleanup(self.c.close)
 
+    def test_spicy_cuisine_followups(self):
+        for prompt, cuisine in [("Spicy under ₹300 in 30 min", ""), ("street food", "Street Food"),
+                                ("south indian", "South Indian")]:
+            result, tools = chat(self.c, prompt)
+            self.assertEqual(tools, ["view_cart", "search_restaurants"])
+            self.assertFalse(result["cart"]["items"])
+            self.assertIn(cuisine, result["message"])
+            if cuisine == "Street Food":
+                self.assertEqual(result["kind"], "blocked")
+                self.assertIn("36 min", result["message"])
+                self.assertIn("30 min", result["message"])
+                continue
+            self.assertEqual(result["kind"], "suggestions")
+            for option in result["options"]:
+                d = commerce.D[option["id"]]
+                self.assertGreaterEqual(d["spice_level"], 4)
+                self.assertLess(option["total"], 300)
+                self.assertLessEqual(option["eta"], 30)
+                if cuisine:
+                    self.assertEqual(commerce.R[d["restaurant_id"]]["cuisine"], cuisine)
+        chosen, _ = chat(self.c, "option 1")
+        self.assertEqual(chosen["kind"], "preview")
+        self.assertEqual(chosen["cart"]["items"][0]["id"], result["options"][0]["id"])
+
+    def test_extend_search_after_empty_result(self):
+        r, _ = chat(self.c, "spicy street food under ₹300 in 30 min")
+        self.assertEqual(r["kind"], "blocked")
+        r, tools = chat(self.c, "within 36 minutes")
+        self.assertEqual(tools, ["view_cart", "search_restaurants"])
+        self.assertEqual(r["kind"], "suggestions")
+        self.assertIn("Pav Bhaji", r["message"])
+        for o in r["options"]:
+            self.assertLess(o["total"], 300)
+            self.assertEqual(o["eta"], 36)
+            self.assertGreaterEqual(commerce.D[o["id"]]["spice_level"], 4)
+        self.assertFalse(r["cart"]["items"])
+
+    def test_cuisine_first(self):
+        result, tools = chat(self.c, "street food")
+        self.assertEqual(result["kind"], "suggestions")
+        self.assertEqual(tools, ["view_cart", "search_restaurants"])
+        self.assertIn("Street Food", result["message"])
+        self.assertFalse(result["cart"]["items"])
+
     def test_more_then_chinese(self):
         first, _ = chat(self.c, "suggest a meal")
         seen = {o["name"].split(" (")[0] for o in first["options"]}
@@ -708,7 +752,7 @@ class Deadline(unittest.TestCase):
     def setUp(self):
         self.c = httpx.Client(base_url=BASE, headers=fresh(), timeout=30)
         self.addCleanup(self.c.close)
-        self.original = chat(self.c, "South Indian")[0]["cart"]
+        self.original = chat(self.c, "order South Indian")[0]["cart"]
         self.assertEqual(self.original["eta"], 45)
 
     def read(self, text):
@@ -895,7 +939,9 @@ class Upgrade(unittest.TestCase):
 
     def test_mcp_limits(self):
         c = self.new()
-        r = chat(c, "spicy under 300 in 30 min")[0]
+        options = chat(c, "spicy under 300 in 30 min")[0]
+        self.assertEqual(options["kind"], "suggestions")
+        r = chat(c, "option 1")[0]
         self.assertEqual(r["cart"]["limits"]["max_total"], 299)
         self.assertEqual(r["cart"]["limits"]["max_eta"], 30)
 
