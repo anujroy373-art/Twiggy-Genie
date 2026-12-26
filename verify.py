@@ -31,7 +31,7 @@ def local_server(*, model=False):
         )
         if not model:
             env["WEATHER_OFF"] = "1"
-            for k in ("TWIGGY_APP_PASSWORD", "MODEL_URL", "MODEL_KEY", "MODEL_PROTOCOL", "ALL_PROXY", "all_proxy"):
+            for k in ("TWIGGY_GMAIL", "TWIGGY_APP_PASSWORD", "MODEL_URL", "MODEL_KEY", "MODEL_PROTOCOL", "ALL_PROXY", "all_proxy"):
                 env.pop(k, None)
         cmd = [sys.executable, "-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", str(port)]
         with open(Path(work) / "logs.txt", "w") as log:

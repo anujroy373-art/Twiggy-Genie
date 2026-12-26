@@ -96,6 +96,64 @@ class Notifications(unittest.TestCase):
         self.send.assert_not_called()
         return commerce.execute(self.uid, "place_order", confirmation_id=cid)["order_id"]
 
+    def hosted(self):
+        self.enterContext(patch.object(order_mail, "_hosted", None))
+        cfg = dict(email="approved@gmail.com", login="0"*32+":"+"1"*128,
+                   client_id="mock", client_secret="mock", refresh_token="mock")
+        self.enterContext(patch.dict(os.environ, DEMO_SERVER="1", TWIGGY_GMAIL=json.dumps(cfg)))
+        order_mail.configure_hosted(commerce)
+        return cfg
+
+    def test_hosted_owner_only(self):
+        cfg = self.hosted()
+        self.assertTrue(order_mail.enabled())
+        self.assertTrue(order_mail.permitted(cfg["email"]))
+        self.assertFalse(order_mail.permitted(None))
+        self.assertFalse(order_mail.permitted("buyer@gmail.com"))
+        order_mail.configure_hosted(commerce)
+        with commerce.db(False) as c:
+            uid = c.execute("SELECT id FROM users WHERE email=?", (cfg["email"],)).fetchone()[0]
+        commerce.execute(uid, "add_to_cart", dish_id="D0001", quantity=1)
+        cid = commerce.execute(uid, "preview_order")["confirmation_id"]
+        oid = commerce.execute(uid, "place_order", confirmation_id=cid)["order_id"]
+        order_mail.tick(commerce.db)
+        self.assertEqual(self.send.call_args.args[0]["To"], cfg["email"])
+        commerce.execute(uid, "cancel_order", order_id=oid)
+        order_mail.tick(commerce.db)
+        self.assertIn("cancelled", self.send.call_args.args[0]["Subject"])
+        self.now.return_value += 7200
+        order_mail.tick(commerce.db)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_hosted_conflict(self):
+        commerce.create(commerce.Profile(city="Delhi", diet="veg"), "approved@gmail.com")
+        self.hosted()
+        self.assertFalse(order_mail.enabled())
+        os.environ["TWIGGY_GMAIL"] = "invalid"
+        order_mail.configure_hosted(commerce)
+        self.assertFalse(order_mail.enabled())
+
+    def test_hosted_google_identity(self):
+        cfg = self.hosted()
+        m = order_mail.EmailMessage()
+        m["From"] = m["To"] = cfg["email"]
+        m.set_content("demo")
+        with patch("httpx.Client") as client:
+            session = client.return_value.__enter__.return_value
+            session.post.return_value.raise_for_status.return_value.json.return_value = {"access_token":"test","id":"test"}
+            identity = session.get.return_value.raise_for_status.return_value.json
+            identity.return_value = {"email":cfg["email"], "email_verified":True}
+            order_mail.hosted_send(m)
+            self.assertEqual(session.post.call_args.args[0], order_mail.ENDPOINT)
+            identity.return_value = {"email":"other@gmail.com", "email_verified":True}
+            with self.assertRaises(ValueError):
+                order_mail.hosted_send(m)
+            self.assertEqual(session.post.call_count, 3)
+            m["Cc"] = "other@gmail.com"
+            with self.assertRaises(ValueError):
+                order_mail.hosted_send(m)
+            self.assertEqual(session.post.call_count, 3)
+
     def test_both_stages(self):
         oid = self.order()
         receipt = commerce.execute(self.uid, "track_order", order_id=oid)

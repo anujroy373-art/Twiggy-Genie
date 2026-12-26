@@ -14,6 +14,16 @@ The default hosted planner is rules-only. Desktop Gmail is disabled on the publi
 
 For a local clone, restore the official files first with `py -3.12 seed.py "PATH-TO-OFFICIAL-ZIP"`. The remaining instructions cover the local app, optional features and the original release tests.
 
+## Optional Render Gmail for the demo owner
+
+In a fresh Windows CMD clone of this repository run `START.cmd setup-render`. No dataset is needed for this command. Use your existing Google Desktop OAuth client in `%USERPROFILE%\.twiggy\client.json` with Gmail API enabled. Choose a separate Twiggy login password and authorize your Gmail account for email identity and sending only.
+
+The setup creates a private `%USERPROFILE%\.twiggy\render-gmail.json` containing a refresh token, OAuth client credentials and a salted Twiggy password hash. Treat it like a password. Paste the entire JSON into the Render service environment as **TWIGGY_GMAIL** and select **Save and deploy**. Never put it in GitHub, a chat, a screenshot or the project folder. Delete the generated file and clear the clipboard after saving. Revoke the app in Google Account permissions and remove the Render variable to disconnect it. External Google OAuth apps in testing can require reauthorization after seven days.
+
+Use **Log in**, with that Gmail address and your new Twiggy password. This single demo account is reserved on an empty database. Check city, diet, allergens and budget in Account before ordering. An existing account with a different password hash will disable hosted mail to prevent account takeover. An invalid configuration also leaves mail off. Guest orders and other accounts never use this sender. The worker checks Google identity before sending each email to the same account. It queues placement and cancellation immediately, and delivery at the confirmed ETA. Cancellation stops queued arrival notices. Orders shows job status. Mail acceptance does not guarantee inbox delivery.
+
+Render Free can spin down after 15 minutes of inactivity and lose SQLite orders and pending notifications. For reliable ETA mail, use persistent storage and an always-on worker. The ordinary desktop Gmail launcher remains separate.
+
 ## Run and verify
 
 Extract into a new folder. If you have existing accounts, follow the [migration instructions](#first-run) before starting. Keep this private archive out of the public repository. The original competition data is ignored by Git and must be supplied separately.

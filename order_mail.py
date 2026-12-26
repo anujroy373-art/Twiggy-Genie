@@ -18,15 +18,113 @@ DAY = 86400
 oauth_send = None
 
 
+# Render demo: a single Google-authorized owner. No SMTP or arbitrary recipients.
+_hosted = None
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+IDENTITY = "https://openidconnect.googleapis.com/v1/userinfo"
+
+
+def configure_hosted(shop):
+    global _hosted
+    _hosted = None
+    raw = os.getenv("TWIGGY_GMAIL")
+    if os.getenv("DEMO_SERVER") != "1" or not raw:
+        return
+    try:
+        cfg = json.loads(raw)
+        address = cfg["email"]
+        if not re.fullmatch(r"[a-z0-9._+-]+@gmail\.com", address):
+            raise ValueError
+        if not re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{128}", cfg["login"]):
+            raise ValueError
+        if not all(isinstance(cfg[k], str) and cfg[k].strip() for k in
+                   ("client_id", "client_secret", "refresh_token")):
+            raise ValueError
+        # Reserve the owner before accepting public registrations, including after a cold start.
+        with shop.db() as c:
+            row = c.execute("SELECT password FROM users WHERE email=?", (address,)).fetchone()
+            if row is None:
+                profile = shop.Profile(city="Bengaluru", diet="veg", allergens=["peanut"], budget=500)
+                c.execute("INSERT INTO users(id,email,password,profile) VALUES(?,?,?,?)",
+                          (shop.key(), address, cfg["login"], profile.model_dump_json()))
+            elif row[0] != cfg["login"]:
+                raise ValueError
+        _hosted = cfg
+        logging.getLogger("uvicorn.error").info("Hosted Gmail configured for one demo account")
+    except (ValueError, KeyError, TypeError):
+        logging.warning("Hosted Gmail disabled: invalid TWIGGY_GMAIL or existing account conflict")
+
+
+def hosted_send(m):
+    import httpx
+
+    cfg = _hosted
+    if not cfg or m.get_all("To") != [cfg["email"]] or m.get_all("From") != [cfg["email"]] or m.get_all("Cc") or m.get_all("Bcc"):
+        raise ValueError("Self-delivery only")
+    with httpx.Client(timeout=15, follow_redirects=False) as client:
+        data = {k: cfg[k] for k in ("client_id", "client_secret", "refresh_token")}
+        token = client.post(TOKEN_URL, data=dict(data, grant_type="refresh_token")).raise_for_status().json()
+        headers = {"Authorization": "Bearer " + token["access_token"]}
+        identity = client.get(IDENTITY, headers=headers).raise_for_status().json()
+        if identity.get("email_verified") is not True or identity.get("email", "").lower() != cfg["email"]:
+            raise ValueError("Google account mismatch")
+        payload = {"raw": base64.urlsafe_b64encode(m.as_bytes()).decode("ascii")}
+        if not client.post(ENDPOINT, headers=headers, json=payload).raise_for_status().json().get("id"):
+            raise RuntimeError("Gmail did not acknowledge the message")
+
+
+def setup_hosted():
+    """Run on the owner's PC only. No Render API key or Google password needed."""
+    import getpass
+    import hashlib
+
+    if os.getenv("RENDER") or not sys.stdin.isatty():
+        raise SystemExit("Run this locally in an interactive Windows CMD.")
+    address = input("Gmail address for your private Twiggy demo login: ").strip().lower()
+    if not re.fullmatch(r"[a-z0-9._+-]+@gmail\.com", address):
+        raise SystemExit("Enter one Gmail address.")
+    password = getpass.getpass("Choose a new Twiggy-only password (10-128 characters, never your Google password): ")
+    if not 10 <= len(password) <= 128 or password != getpass.getpass("Repeat your Twiggy password: "):
+        raise SystemExit("Invalid or mismatched Twiggy passwords.")
+    print("Authorize this Google account for email identity and sending. The Render secret grants ongoing Gmail send access.")
+    try:
+        creds = authorize(address, hosted=True)
+        if not creds.refresh_token:
+            raise ValueError
+        with make_session(creds) as session:
+            result = session.get(IDENTITY, timeout=15, allow_redirects=False)
+            result.raise_for_status()
+            identity = result.json()
+        if identity.get("email_verified") is not True or identity["email"].lower() != address:
+            raise ValueError
+        if creds.granted_scopes and SCOPE not in creds.granted_scopes:
+            raise ValueError
+        salt = os.urandom(16)
+        digest = hashlib.scrypt(password.encode(), salt=salt, n=2**15, r=8, p=3, maxmem=67108864)
+        secret = dict(email=address, login=salt.hex()+":"+digest.hex(), client_id=creds.client_id,
+                      client_secret=creds.client_secret, refresh_token=creds.refresh_token)
+        path = Path.home() / ".twiggy" / "render-gmail.json"
+        with open(path, "w", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+            json.dump(secret, f, separators=(",", ":"))
+    except Exception as exc:
+        raise SystemExit("Gmail setup failed (" + type(exc).__name__ + "). Check the account and grant both scopes.") from None
+    print("Paste the full private file into Render as TWIGGY_GMAIL, then delete the local generated file.")
+    print("Never share it, commit it or show it on screen during a demo.", path)
+    if os.name == "nt":
+        subprocess.Popen(["notepad.exe", str(path)])
+
+
 def enabled():
     if os.getenv("DEMO_SERVER") == "1":
-        return False
+        return _hosted is not None
     return oauth_send is not None or all(
         os.getenv(k) for k in ("TWIGGY_SENDER", "TWIGGY_APP_PASSWORD", "TWIGGY_RECIPIENTS")
     )
 
 
 def permitted(address):
+    if os.getenv("DEMO_SERVER") == "1":
+        return bool(_hosted and address == _hosted["email"])
     return bool(
         address
         and re.fullmatch(r"[a-z0-9._+-]+@gmail\.com", address)
@@ -70,7 +168,7 @@ def message(address, oid, event, receipt):
     lines = "\n".join(f"{i['quantity']} × {i['name']} — ₹{i['subtotal']}" for i in items)
     body = f"Your simulated order from {items[0]['restaurant']} {description}"
     m = EmailMessage()
-    m["From"] = os.environ["TWIGGY_SENDER"]
+    m["From"] = _hosted["email"] if _hosted else os.environ["TWIGGY_SENDER"]
     m["To"] = address
     m["Subject"] = f"Twiggy demo | {title} | #{ref}"
     m["Message-ID"] = f"<twiggy.{oid}.{event}@{m['From'].split('@')[-1]}>"
@@ -81,6 +179,8 @@ def message(address, oid, event, receipt):
 
 
 def send(m):
+    if os.getenv("DEMO_SERVER") == "1":
+        return hosted_send(m)
     if oauth_send is not None:
         return oauth_send(m)
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context(), timeout=12) as client:
@@ -179,7 +279,7 @@ SCOPE = "https://www.googleapis.com/auth/gmail.send"
 ENDPOINT = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 
 
-def authorize(address):
+def authorize(address, hosted=False):
     from google_auth_oauthlib.flow import InstalledAppFlow
 
     path = Path.home() / ".twiggy" / "client.json"
@@ -195,11 +295,13 @@ def authorize(address):
             "redirect_uris": ["http://127.0.0.1"],
         }
     }
-    flow = InstalledAppFlow.from_client_config(config, scopes=[SCOPE], autogenerate_code_verifier=True)
+    scopes = [SCOPE, "openid", "https://www.googleapis.com/auth/userinfo.email"] if hosted else [SCOPE]
+    flow = InstalledAppFlow.from_client_config(config, scopes=scopes, autogenerate_code_verifier=True)
     return flow.run_local_server(
         host="127.0.0.1",
         port=0,
         prompt="consent",
+        access_type="offline",
         authorization_prompt_message="Authorize Twiggy in your default browser.",
         login_hint=address,
         timeout_seconds=180,
@@ -319,7 +421,9 @@ if __name__ == "__main__":
     # Uvicorn imports the canonical module and must see the same OAuth callback.
     import order_mail
 
-    if "--api" in sys.argv:
+    if "--setup-render" in sys.argv:
+        order_mail.setup_hosted()
+    elif "--api" in sys.argv:
         order_mail.gmail_api()
     else:
         order_mail.smtp_demo()

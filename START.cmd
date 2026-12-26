@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 set "PYTHONUTF8=1"
 set "py=.venv\Scripts\python.exe"
-if not exist "data\restaurants.json" (
+if /i not "%~1"=="setup-render" if not exist "data\restaurants.json" (
   echo Missing catalogue. Extract the full ZIP or see README.md.
   goto fail
 )
@@ -13,6 +13,7 @@ if errorlevel 1 py -3.12 -m venv .venv
 if errorlevel 1 py -3.11 -m venv .venv
 if errorlevel 1 goto fail
 :install
+if /i "%~1"=="setup-render" goto setup_render
 "%py%" -m pip install --disable-pip-version-check -r requirements.txt
 if errorlevel 1 goto fail
 set "task="
@@ -31,6 +32,11 @@ if /i "%~1"=="tools" goto ollama
 if defined task goto run
 echo See README.md for available commands.
 exit /b 2
+:setup_render
+"%py%" -m pip install --disable-pip-version-check google-auth-oauthlib==1.2.2
+if errorlevel 1 goto fail
+"%py%" order_mail.py --setup-render
+goto done
 :remote
 "%py%" launch.py verify-remote %2
 goto done

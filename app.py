@@ -42,6 +42,7 @@ transport = mcp.streamable_http_app()
 @asynccontextmanager
 async def lifespan(app):
     async with mcp.session_manager.run():
+        order_mail.configure_hosted(shop)
         job = asyncio.create_task(order_mail.worker(shop.db)) if order_mail.enabled() else None
         try:
             yield
