@@ -191,6 +191,7 @@ def wait_url(proc):
 
 
 def start():
+    os.environ.pop("DATABASE_URL", None)  # Public tunnel uses only demo.db.
     custom = os.getenv("TWIGGY_HTTPS_ORIGIN")
     origin = https_origin(custom) if custom else None
     binary = shutil.which("cloudflared")
@@ -408,10 +409,26 @@ def main():
         "action",
         nargs="?",
         default="local",
-        choices=["local", "start", "eval", "check", "validate", "public", "verify-remote", "audit"],
+        choices=["neon", "local", "start", "eval", "check", "validate", "public", "verify-remote", "audit"],
     )
     parser.add_argument("origin", nargs="?")
     args = parser.parse_args()
+    if args.action == "neon":
+        from getpass import getpass
+        from urllib.parse import parse_qs, urlsplit
+
+        url = getpass("Paste the Neon PostgreSQL connection string (hidden): ").strip()
+        try:
+            target = urlsplit(url)
+            params = parse_qs(target.query)
+            if (target.scheme not in ("postgres", "postgresql")
+                    or not (target.hostname or "").endswith(".neon.tech")
+                    or params.get("sslmode") not in (["require"], ["verify-full"])):
+                raise ValueError
+        except ValueError:
+            raise SystemExit("Use the complete TLS connection string from Neon Connect.") from None
+        os.environ["DATABASE_URL"] = url
+        return serve()
     if args.action == "local":
         return serve()
     if args.action == "public":

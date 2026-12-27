@@ -478,8 +478,8 @@ def limits_for(filters):
 CUISINE_WORDS = "|".join(map(re.escape, CUISINES))
 BROWSE = re.compile(r"\b(?:options?|suggestions?|choices?|alternatives?|recommendations?)\b")
 MORE = re.compile(r"\b(?:more|other|another|different|additional|new|else|aur|apart from|besides|except)\b")
-EXCLUSION = re.compile(r"\b(?:without|no|avoid|exclude|allergic to) (" +
-                       "|".join(a.replace("_", "[ _-]") for a in ALLERGEN_TERMS) + r")s?\b")
+TAG_PATTERN = "|".join(a.replace("_", "[ _-]") for a in ALLERGEN_TERMS)
+EXCLUSION = re.compile(r"\b(?:without|no|avoid|exclude|allergic to) (" + TAG_PATTERN + r")s?\b")
 RANK = {"cheapest": "price", "fastest": "eta", "mildest": "spice_level",
         "least spicy": "spice_level", "highest rated": "rating", "best rated": "rating"}
 
@@ -488,22 +488,53 @@ def option_context(mem):
     return {k: v for k, v in mem.items() if k.startswith("browse_") or k in ("options", "option_plan", "filters")}
 
 
+def option_detail(s, mem, answer):
+    """Keep option numbers stable during read-only follow-up questions."""
+    options = mem.get("options", [])
+    match = re.fullmatch(
+        r"(?:tell me (?:more )?about|what(?:'s| is) in|details (?:on|for)|allergens (?:in|for)|"
+        r"how spicy is|how much is|what about|what is the eta for|when will) "
+        r"(?:option|choice) ?(\d+)(?: arrive)?", s)
+    if not match or not options:
+        return
+    index = int(match[1]) if len(match[1]) <= 2 else 0
+    if not 1 <= index <= len(options):
+        return answer("clarify", f"Choose an option from 1 to {len(options)}.", **option_context(mem))
+    item = options[index-1]
+    dish = shop.D[item["id"]]
+    store = shop.R[dish["restaurant_id"]]
+    tags = ", ".join(dish["allergens"]) or "none listed"
+    return answer("information",
+                  f"Option {index}: {item['name']} at {store['name']} · ₹{item['total']} · "
+                  f"{item['eta']} min · spice {dish['spice_level']}/5 · rated {dish['rating']}/5. "
+                  f"Menu allergens: {tags}. The menu does not verify cross-contact. "
+                  f"Say ‘add option {index}’ to review your basket.", **option_context(mem))
+
+
+def best_options(options, metric):
+    field = RANK[metric]
+    def score(item):
+        if field == "price":
+            return item["total"]
+        if field == "eta":
+            return item["eta"]
+        value = shop.D[item["id"]][field]
+        return -value if field == "rating" else value
+    best = min(map(score, options))
+    return [(i, o) for i, o in enumerate(options, 1) if score(o) == best]
+
+
 def compare_options(s, mem, answer):
     options = mem.get("options")
     if not options:
         return
+    s = re.sub(r"^(?:which (?:one )?(?:arrives|gets here)|which (?:one )?will arrive) (?:the )?(?:fastest|first|soonest)$", "which is fastest", s)
+    s = re.sub(r"^(?:which (?:one )?costs (?:the )?least|sabse sasta kaunsa hai)$", "which is cheapest", s)
     metric = next((k for k in RANK if k in s), None)
     if not (s in ("compare", "compare these", "compare options", "compare them", "compare these options")
             or metric and re.fullmatch(r"(?:which|what)(?: one| option)?(?: is|'s)(?: the)? " + metric, s)):
         return
-    def score(pair):
-        dish = shop.D[pair[1]["id"]]
-        field = RANK[metric]
-        return pair[1].get(field, dish.get(field)) * (-1 if field == "rating" else 1)
-    rows = list(enumerate(options, 1))
-    if metric:
-        best = min(map(score, rows))
-        rows = [row for row in rows if score(row) == best]
+    rows = best_options(options, metric) if metric else list(enumerate(options, 1))
     info = []
     for i, opt in rows:
         d = shop.D[opt["id"]]
@@ -539,6 +570,18 @@ async def browse_options(s, mem, profile, cart, call, answer):
     previous = mem.get("option_plan") or mem.get("filters") or {}
     context = option_context(mem)
     follow = bool(mem.get("options")) or "browse_seen" in mem
+    if follow and not lines:
+        s = re.sub(r"^(?:make (?:it|that)|something|a bit) (less spicy|milder|mild|spicier|cheaper|faster)$", r"\1", s)
+        if s in ("spicier", "more spicy", "extra spicy"):
+            s = "spicy"
+        if s in ("kam teekha", "kam tikha", "not too spicy"):
+            s = "less spicy"
+        if s in ("more like these", "different ones", "show me something else", "aur kuch dikhao"):
+            s = "more"
+        s = re.sub(r"^(?:switch (?:it )?to|change (?:it )?to|try) (" + CUISINE_WORDS.lower() + r")$", r"only \1", s)
+        s = re.sub(r"^(?:can|will) (?:it|they|any of these|this) (?:arrive|get here|be delivered) (?:in |within )?(\d+ (?:mins?|minutes?))$", r"within \1", s)
+        if re.fullmatch(r"(?:in )?\d+ (?:mins?|minutes?)", s):
+            s = "within " + s.removeprefix("in ")
     if re.fullmatch(r"(?:option|choice) ?\d+", s) or re.search(r"\b(?:add|pick|choose|select|order|remove|swap|change|cancel|confirm|yes|haan|replace)\b", s):
         return
     if re.fullmatch(r"(?:the )?(?:first|second|third|one|two|three) option|option (?:one|two|three|first|second|third)", s):
@@ -562,12 +605,22 @@ async def browse_options(s, mem, profile, cart, call, answer):
     words = re.sub(r"\s+", " ", words.replace(",", " ")).strip()
     cuisines = [c for c in CUISINES if re.search(r"\b" + c.lower() + r"\b", words)]
     if len(cuisines) > 1:
-        return clarify("Which cuisine should I start with, " + " or ".join(cuisines) + "?")
+        # Re-parse the entire original request with only the selected cuisine,
+        # retaining exclusions and price/ETA even through a clarification.
+        return answer("clarify", "Which cuisine should I start with, " + " or ".join(cuisines) + "?",
+                      browse_pending=s, browse_choices=cuisines,
+                      **{k:v for k,v in context.items() if k not in ("options","browse_pending","browse_choices")})
     named = next((r for pattern, r in RESTAURANTS if pattern.search(words)), None)
     if named:
         words = words.replace(named["name"].lower(), "")
     if cuisines:
         words = words.replace(cuisines[0].lower(), "")
+    # Only chain exclusions after an explicit negative qualifier.
+    chain = re.compile(EXCLUSION.pattern + r" +(?:and +|or +)?(" + TAG_PATTERN + r")s?\b")
+    for _ in range(len(shop.ALL)):
+        words, changed = chain.subn(lambda m: f"without {m[1]} without {m[2]}", words)
+        if not changed:
+            break
     exclusions = shop.allergens(EXCLUSION.findall(words))
     words = EXCLUSION.sub(" ", words)
     if re.search(r"\b(?:avoid|allerg\w*|no|without|exclude|free|except for)\b", words):
@@ -575,7 +628,7 @@ async def browse_options(s, mem, profile, cart, call, answer):
     diet = next((d for d in ("jain", "veg", "eggetarian") if re.search(r"\b" + d + r"\b", words)), None)
     if re.search(r"\bnon[- ]?veg(?:etarian)?\b", words):
         return clarify("I can filter by dish name. Which would you prefer, chicken, fish or another dish?")
-    if "vegetarian" in words:
+    if "vegetarian" in words and not diet:
         diet = "veg"
     mild = bool(re.search(r"\b(?:less spicy|not spicy|milder|mild)\b", words))
     hot = "spicy" in words and not mild
@@ -700,7 +753,42 @@ async def decide(uid, text, call):
             response["options"] = save["options"]
         return response
 
+    if mem.get("browse_pending") and s in [c.lower() for c in mem["browse_choices"]]:
+        original = mem.pop("browse_pending")
+        names = "|".join(x.lower() for x in mem.pop("browse_choices"))
+        selected_cuisine = s
+        s = re.sub(r"\b(?:" + names + r")\b", lambda m: m[0] if m[0] == selected_cuisine else "", original)
+        s = re.sub(r"\s+", " ", re.sub(r"\bor\b", "", s)).strip()
     if mem.get("options"):
+        detail = option_detail(s, mem, answer)
+        if detail:
+            return detail
+        options = mem["options"]
+        by_rank = re.fullmatch(r"(?:add|choose|pick|go with|i'll take) (?:the )?(" +
+                               "|".join(RANK) + r")(?: one| option)?", s)
+        if by_rank:
+            winners = best_options(options, by_rank[1])
+            if len(winners) > 1:
+                numbers = " and ".join(str(i) for i, _ in winners)
+                return answer("clarify", f"Options {numbers} tie. Which option number should I add?",
+                              **option_context(mem))
+            s = f"option {winners[0][0]}"
+        if not lines and re.fullmatch(r"(?:make (?:it|that)|set quantity to) (?:\d+|" + "|".join(NUM) + r")", s):
+            raw = s.split()[-1]
+            qty = NUM.get(raw) or (int(raw) if len(raw) <= 2 else 0)
+            if not 1 <= qty <= 99:
+                return answer("clarify", "How many servings, from 1 to 99?", **option_context(mem))
+            plan = dict(mem.get("option_plan", {}), quantity=qty)
+            limit = min(p["budget"], plan.get("max_price", 100000))
+            choices = [dict(o, total=qty * shop.D[o["id"]]["price"]) for o in options]
+            # Re-number the displayed choices together with the stored selection list.
+            choices = [o for o in choices if o["total"] <= limit]
+            if not choices:
+                return answer("blocked", f"No listed choice fits ₹{limit} for {qty} servings. "
+                              "Your original options are unchanged.", **option_context(mem))
+            labels = " · ".join(f"{i}. {o['name']} ₹{o['total']}" for i,o in enumerate(choices, 1))
+            return answer("clarify", f"For {qty} servings: {labels}. Which option should I add?",
+                          **dict(option_context(mem), options=choices, option_plan=plan))
         pick = re.fullmatch(r"(?:i'll take|i will take|go with|let's go with|choose|pick|add|select|i want) (?:the )?(?:option )?([123]|first|second|third)(?: one| option)?", s)
         if pick:
             s = "option " + {"first": "1", "second": "2", "third": "3"}.get(pick[1], pick[1])
@@ -749,6 +837,9 @@ async def decide(uid, text, call):
         )
     if explicit or s in ("yes", "confirm", "haan", "yes please"):
         if not mem.get("cid"):
+            if mem.get("options"):
+                return answer("clarify", "Which option should I add? Choose a number to see the basket preview.",
+                              **option_context(mem))
             return answer(
                 "clarify",
                 "Please request a preview first. What would you like to order?",

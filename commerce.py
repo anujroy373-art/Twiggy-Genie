@@ -6,6 +6,7 @@ import math
 import os
 import secrets
 import sqlite3
+import atexit
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -96,8 +97,49 @@ class Profile(BaseModel):
 DB = os.getenv("TWIGGY_DB", "twiggy.db")
 
 
+DATABASE_URL = os.getenv("DATABASE_URL")
+pool = None
+IntegrityError = sqlite3.IntegrityError
+
+
+class PgSession:
+    """Bind existing positional SQL parameters through psycopg, never interpolate values."""
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, sql, params=()):
+        return self.conn.execute(sql.replace("?", "%s"), params)
+
+    def executemany(self, sql, rows):
+        with self.conn.cursor() as cursor:
+            cursor.executemany(sql.replace("?", "%s"), rows)
+
+
+if DATABASE_URL is not None:
+    from psycopg import IntegrityError
+    from psycopg_pool import ConnectionPool
+
+    if not DATABASE_URL.startswith(("postgresql://", "postgres://")):
+        raise RuntimeError("Set DATABASE_URL to a PostgreSQL URI or unset it for SQLite.")
+    pool = ConnectionPool(DATABASE_URL, min_size=0, max_size=6, timeout=15,
+                          check=ConnectionPool.check_connection,
+                          kwargs={"prepare_threshold": None, "connect_timeout": 10})
+    atexit.register(pool.close)
+
+
 @contextmanager
 def db(write=True):
+    if pool is not None:
+        with pool.connection() as conn:
+            if write:
+                # Match SQLite's single-writer guarantee across processes, including
+                # invite edits, checkout and mail claims. No network I/O under the lock.
+                conn.execute("SET LOCAL lock_timeout = '8s'")
+                conn.execute("SELECT pg_advisory_xact_lock(84219177)")
+            else:
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            yield PgSession(conn)
+        return
     c = sqlite3.connect(DB, timeout=10)
     try:
         c.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -126,20 +168,30 @@ def align_pending_mail(c):
                       (arrival, oid, arrival))
 
 
-with db() as c:
-    c.executescript("""
-    CREATE TABLE IF NOT EXISTS invites(owner TEXT PRIMARY KEY,hash TEXT UNIQUE,expires REAL,rid TEXT);
+def initialize(c):
+    schema = """
+    CREATE TABLE IF NOT EXISTS invites(owner TEXT PRIMARY KEY,hash TEXT UNIQUE,expires DOUBLE PRECISION,rid TEXT);
     CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT UNIQUE,password TEXT,profile TEXT,cart TEXT DEFAULT '{}',preview TEXT,dialog TEXT DEFAULT '{}');
-    CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,uid TEXT,expires REAL);
-    CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,uid TEXT,receipt TEXT,created REAL,cancelled INTEGER DEFAULT 0);
-    CREATE TABLE IF NOT EXISTS mail_queue(oid TEXT,event TEXT,due REAL,attempts INTEGER DEFAULT 0,state TEXT DEFAULT 'pending',PRIMARY KEY(oid,event));
+    CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,uid TEXT,expires DOUBLE PRECISION);
+    CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,uid TEXT,receipt TEXT,created DOUBLE PRECISION,cancelled INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS mail_queue(oid TEXT,event TEXT,due DOUBLE PRECISION,attempts INTEGER DEFAULT 0,state TEXT DEFAULT 'pending',PRIMARY KEY(oid,event));
     CREATE INDEX IF NOT EXISTS owner ON orders(uid,created);
-    """)
-
+    CREATE INDEX IF NOT EXISTS mail_due ON mail_queue(state,due);
+    CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires);
+    """
+    for statement in schema.split(";"):
+        if statement.strip():
+            c.execute(statement)
     align_pending_mail(c)
-    if "limits" not in {row[1] for row in c.execute("PRAGMA table_info(users)")}:
+    if pool is not None:
+        c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS limits TEXT DEFAULT '{}'")
+    elif "limits" not in {row[1] for row in c.execute("PRAGMA table_info(users)")}:
         c.execute("ALTER TABLE users ADD COLUMN limits TEXT DEFAULT '{}'")
         c.execute("UPDATE users SET preview=NULL,dialog='{}'")
+
+
+with db() as c:
+    initialize(c)
 
 
 class Limits(BaseModel, extra="forbid"):

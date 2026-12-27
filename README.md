@@ -2,6 +2,14 @@
 
 This source package contains the FastAPI app, authenticated MCP server, browser UI, tests and a Render Blueprint. It excludes the three raw competition files, database, environment secrets and Gmail credentials. Only use synthetic accounts on the public service. Orders are simulated. No live URL or hosted-model score is claimed here.
 
+## PostgreSQL storage
+
+Use a dedicated empty Neon database. Set `DATABASE_URL` privately on the service to its pooled PostgreSQL URI with TLS enabled. Never commit the URI. Keep the existing Gmail, catalogue and model variables. For local Windows testing, run `START.cmd neon` and paste the URI at the hidden prompt.
+
+On startup Twiggy creates its tables and indexes. Verify that `/health` returns `"storage":"postgresql"`. Without DATABASE_URL the app uses SQLite. If PostgreSQL is configured and unreachable, startup fails instead of silently switching stores. Existing SQLite records and pending notifications are not imported. The configured Gmail demo login is recreated on an empty database. Keep a single service instance. A sleeping server can delay email.
+
+`python verify.py` ignores DATABASE_URL. To run the server checks on PostgreSQL, provide a separate disposable database using `TWIGGY_TEST_DATABASE_URL`. This creates synthetic accounts and orders. Clock and mock email fixtures use isolated SQLite databases.
+
 ## Deploy on Render
 
 1. Put the contents of this folder at the root of your competition GitHub repository, including the dotfiles. Check that your dataset terms allow serving the catalogue. Leave personal data and the original private ZIP outside the repo.
@@ -70,7 +78,7 @@ For a registered account with order emails enabled, cancellation queues a high-p
 
 Run START.cmd once for setup, then stop it. Use START.cmd test-gmail to send two synthetic test emails after typing SEND. The second goes out after 60 seconds. Use START.cmd gmail instead for ongoing notifications when new orders are confirmed. Supply the sender Gmail, the approved recipient Gmail (Enter for the same address) and a Google app password at the hidden local prompt. See https://support.google.com/mail/answer/185833 for eligibility. Never enter a normal Google password. No credentials go in the source files.
 
-Sign in to Twiggy with the approved address. Keep the server running for delivery. The worker reads committed orders from SQLite, checks cancellation, and attempts delivery up to three times. The confirmation is due immediately. The delivery email is due at the checkout time plus the saved basket ETA. No retroactive mail for older orders. Ordinary START.cmd leaves mail off by default. Gmail acceptance does not guarantee inbox placement. A crash after sending but before recording success may cause duplicate messages.
+Sign in to Twiggy with the approved address. Keep the server running for delivery. The worker reads committed orders from the configured database, checks cancellation, and attempts delivery up to three times. The confirmation is due immediately. The delivery email is due at the checkout time plus the saved basket ETA. No retroactive mail for older orders. Ordinary START.cmd leaves mail off by default. Gmail acceptance does not guarantee inbox placement. A crash after sending but before recording success may cause duplicate messages.
 
 Local demo only. Account signup does not verify inbox ownership. Keep the recipient allowlist private and add address verification and abuse controls before public use. Tests use simulated mail transport.
 
@@ -322,7 +330,7 @@ The following checks use simulated orders and the supplied catalogue. They are s
 | Multi-turn agent | Ask for a spicy meal. Try a quantity change, a cheaper swap, a refused purchase, an alternative and a fresh confirmation. | agent.py, regressions.json |
 | Guardrails | Demonstrate D0010 blocked for a peanut profile, R007 descriptions excluded and an old preview rejected. | test_genie.py, client.py --contract |
 | Evaluation | Run CHECK.cmd and show five failed cases without removing them from the denominator. | results.json, evaluate.py |
-| Engineering | Explain the SQLite transaction boundary, browser flow and single-instance deployment. | ARCHITECTURE.md, Dockerfile, verify.py |
+| Engineering | Explain the database transaction boundary, browser flow and single-instance deployment. | ARCHITECTURE.md, Dockerfile, verify.py |
 | Extras | Show the host and a guest adding to one cart in separate browser profiles, a Hinglish request, time-of-day suggestions and SSE tracking. | app.py, test_genie.py, index.html |
 
 ### Interview example

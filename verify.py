@@ -29,10 +29,15 @@ def local_server(*, model=False):
             PUBLIC_ORIGIN=host,
             NO_PROXY="localhost,127.0.0.1",
         )
+        # Never use the deployment database for automated tests.
+        env.pop("DATABASE_URL", None)
+        test_url = env.pop("TWIGGY_TEST_DATABASE_URL", None)
         if not model:
             env["WEATHER_OFF"] = "1"
             for k in ("TWIGGY_GMAIL", "TWIGGY_APP_PASSWORD", "MODEL_URL", "MODEL_KEY", "MODEL_PROTOCOL", "ALL_PROXY", "all_proxy"):
                 env.pop(k, None)
+        if test_url:
+            env["DATABASE_URL"] = test_url
         cmd = [sys.executable, "-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", str(port)]
         with open(Path(work) / "logs.txt", "w") as log:
             server = subprocess.Popen(cmd, env=env, stdout=log, stderr=log)
@@ -41,6 +46,10 @@ def local_server(*, model=False):
                     try:
                         with urlopen(host + "/health", timeout=1) as response:
                             if response.status == 200:
+                                storage = json.load(response)["storage"]
+                                if storage != ("postgresql" if test_url else "sqlite"):
+                                    raise RuntimeError("Wrong test database")
+                                print("Test server storage:", storage, flush=True)
                                 break
                     except OSError:
                         time.sleep(0.25)

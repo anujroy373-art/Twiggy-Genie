@@ -5,7 +5,6 @@ import hashlib
 import hmac
 import json
 import os
-import sqlite3
 import time
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -98,7 +97,8 @@ def group_routes(user):
             if not basket["items"]:
                 raise HTTPException(409, "Start a cart first.")
             c.execute(
-                "INSERT OR REPLACE INTO invites VALUES(?,?,?,?)",
+                "INSERT INTO invites VALUES(?,?,?,?) ON CONFLICT(owner) DO UPDATE SET "
+                "hash=excluded.hash,expires=excluded.expires,rid=excluded.rid",
                 (
                     u,
                     shop.digest(code),
@@ -262,7 +262,7 @@ def signup(a: Signup):
             a.email.lower().strip(),
             s.hex() + ":" + password_hash(a.password, s),
         )
-    except sqlite3.IntegrityError:
+    except shop.IntegrityError:
         raise HTTPException(409, "Email already used")
 
 
@@ -308,7 +308,11 @@ def update_profile(profile: shop.Profile):
 
 @app.get("/health")
 def health():
+    if shop.pool is not None:
+        with shop.db(False) as c:
+            c.execute("SELECT 1").fetchone()
     return {
+        "storage": "postgresql" if shop.pool is not None else "sqlite",
         "tracking": "poll" if quick else "sse",
         "provider": os.getenv("GENIE_PROVIDER") if os.getenv("MODEL_URL") else None,
         "restaurants": len(shop.R),

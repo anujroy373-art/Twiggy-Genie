@@ -138,7 +138,7 @@ def enqueue(c, uid, oid, stamp, delivery_seconds):
     address = c.execute("SELECT email FROM users WHERE id=?", (uid,)).fetchone()[0]
     if permitted(address):
         c.executemany(
-            "INSERT OR IGNORE INTO mail_queue(oid,event,due) VALUES(?,?,?)",
+            "INSERT INTO mail_queue(oid,event,due) VALUES(?,?,?) ON CONFLICT(oid,event) DO NOTHING",
             [(oid, "PLACED", stamp), (oid, "DELIVERED", stamp + delivery_seconds)],
         )
 
@@ -152,7 +152,7 @@ def enqueue_cancellation(c, uid, oid):
     )
     if enabled() and permitted(c.execute("SELECT email FROM users WHERE id=?", (uid,)).fetchone()[0]):
         c.execute(
-            "INSERT OR IGNORE INTO mail_queue(oid,event,due) VALUES(?, 'CANCELLED', ?)",
+            "INSERT INTO mail_queue(oid,event,due) VALUES(?, 'CANCELLED', ?) ON CONFLICT(oid,event) DO NOTHING",
             (oid, time.time()),
         )
 

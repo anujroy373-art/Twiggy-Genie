@@ -18,6 +18,7 @@ if /i "%~1"=="setup-render" goto setup_render
 if errorlevel 1 goto fail
 set "task="
 if "%~1"=="" set "task=launch.py"
+if /i "%~1"=="neon" set "task=launch.py neon"
 if /i "%~1"=="live" set "task=launch.py start"
 if /i "%~1"=="check-live" set "task=launch.py check"
 if /i "%~1"=="eval-live" set "task=launch.py eval"

@@ -18,24 +18,18 @@ from client import BASE, fresh
 from evaluate import chat, dishes, restaurants, summarize
 
 
+def isolated_sqlite(test):
+    # Fake clocks and simulated outboxes need a separate empty database per case.
+    folder = test.enterContext(tempfile.TemporaryDirectory())
+    test.enterContext(patch.object(commerce, "pool", None))
+    test.enterContext(patch.object(commerce, "DB", os.path.join(folder, "test.db")))
+    with commerce.db() as c:
+        commerce.initialize(c)
+
+
 class ClockTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        path = os.path.join(tmp.name, "tests.db")
-        with commerce.db() as c:
-            schema = [
-                x[0]
-                for x in c.execute(
-                    "SELECT sql FROM sqlite_master WHERE type='table' AND name IN ('users','orders','sessions','invites','mail_queue')"
-                )
-            ]
-        config = patch.object(commerce, "DB", path)
-        config.start()
-        self.addCleanup(config.stop)
-        with commerce.db() as c:
-            for sql in schema:
-                c.execute(sql)
+        isolated_sqlite(self)
         clock = patch("commerce.time.time", return_value=1000)
         self.now = clock.start()
         self.addCleanup(clock.stop)
@@ -65,13 +59,7 @@ class ClockTests(unittest.TestCase):
 
 class Notifications(unittest.TestCase):
     def setUp(self):
-        t = tempfile.TemporaryDirectory()
-        self.addCleanup(t.cleanup)
-        with commerce.db(False) as c:
-            schema = [
-                r[0] for r in c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
-            ]
-        self.enterContext(patch.object(commerce, "DB", os.path.join(t.name, "mail.db")))
+        isolated_sqlite(self)
         self.enterContext(
             patch.dict(
                 os.environ,
@@ -82,9 +70,6 @@ class Notifications(unittest.TestCase):
         )
         self.send = self.enterContext(patch.object(order_mail, "send"))
         self.now = self.enterContext(patch("time.time", return_value=1000))
-        with commerce.db() as c:
-            for sql in schema:
-                c.execute(sql)
 
     def order(self, email="buyer@gmail.com"):
         self.uid = commerce.identify(
@@ -312,6 +297,64 @@ class Features(unittest.TestCase):
         self.c = httpx.Client(base_url=BASE, headers=fresh(budget=1200), timeout=60)
         self.addCleanup(self.c.close)
 
+    def test_resolve_cuisine_keeps_limits(self):
+        r, _ = chat(self.c, "show Chinese or South Indian options under ₹300 within 45 min without dairy and gluten")
+        self.assertEqual(r["kind"], "clarify")
+        r, _ = chat(self.c, "South Indian")
+        self.assertEqual(r["kind"], "suggestions", r["message"])
+        for item in r["options"]:
+            d = commerce.D[item["id"]]
+            self.assertEqual(commerce.R[d["restaurant_id"]]["cuisine"], "South Indian")
+            self.assertLess(item["total"], 300)
+            self.assertLessEqual(item["eta"], 45)
+            self.assertFalse({"gluten", "dairy"} & set(d["allergens"]))
+        r, _ = chat(self.c, "option 1")
+        self.assertEqual(r["cart"]["limits"]["max_total"], 299)
+        self.assertTrue({"dairy", "gluten"} <= set(r["cart"]["limits"]["exclude_allergens"]))
+
+    def test_browse_deadline_and_spice(self):
+        chat(self.c, "spicy under ₹300 in 30 minutes")
+        chat(self.c, "switch to south indian")
+        r, _ = chat(self.c, "can it arrive within 10 minutes?")
+        self.assertEqual(r["kind"], "blocked")
+        self.assertIn("10 min", r["message"])
+        r, _ = chat(self.c, "45 min")
+        self.assertIn("South Indian", r["message"])
+        r, _ = chat(self.c, "make it less spicy")
+        self.assertEqual(r["kind"], "suggestions", r["message"])
+        for o in r["options"]:
+            self.assertLessEqual(commerce.D[o["id"]]["spice_level"], 2)
+            self.assertLess(o["total"], 300)
+            self.assertLessEqual(o["eta"], 45)
+        self.assertFalse(r["cart"]["items"])
+
+    def test_option_details_then_quantity(self):
+        initial, _ = chat(self.c, "show me Chinese options")
+        for question in ["how spicy is option 2?", "allergens in option 2", "which arrives first?"]:
+            r, calls = chat(self.c, question)
+            self.assertEqual(calls, ["view_cart"])
+            self.assertEqual(r["kind"], "information", r["message"])
+            self.assertEqual(r["options"], initial["options"])
+        r, calls = chat(self.c, "make it two")
+        self.assertEqual(calls, ["view_cart"])
+        self.assertIn("2 servings", r["message"])
+        self.assertFalse(r["cart"]["items"])
+        r, calls = chat(self.c, "option 1")
+        self.assertEqual(r["kind"], "preview")
+        self.assertEqual(r["cart"]["items"][0]["quantity"], 2)
+        self.assertNotIn("place_order", calls)
+
+    def test_ranked_selection(self):
+        r, _ = chat(self.c, "spicy under ₹300 in 30 min")
+        cheapest, calls = chat(self.c, "add the cheapest")
+        self.assertEqual(cheapest["kind"], "clarify")
+        self.assertEqual(calls, ["view_cart"])
+        self.assertIn("tie", cheapest["message"])
+        result, calls = chat(self.c, "go with the fastest one")
+        self.assertEqual(result["kind"], "preview")
+        self.assertEqual(result["cart"]["eta"], min(o["eta"] for o in r["options"]))
+        self.assertNotIn("place_order", calls)
+
     def test_spicy_cuisine_followups(self):
         for prompt, cuisine in [("Spicy under ₹300 in 30 min", ""), ("street food", "Street Food"),
                                 ("south indian", "South Indian")]:
@@ -419,6 +462,17 @@ class Features(unittest.TestCase):
         r, calls = chat(self.c, "yes")
         self.assertNotIn("place_order", calls)
         self.assertFalse(r["cart"]["items"])
+
+    def test_yes_is_not_option_selection(self):
+        before, _ = chat(self.c, "street food")
+        after, calls = chat(self.c, "yes")
+        self.assertEqual(after["kind"], "clarify")
+        self.assertEqual(after["options"], before["options"])
+        self.assertEqual(calls, ["view_cart"])
+        picked, calls = chat(self.c, "the first one")
+        self.assertEqual(picked["kind"], "preview")
+        self.assertEqual(picked["cart"]["items"][0]["id"], before["options"][0]["id"])
+        self.assertNotIn("place_order", calls)
 
     def test_refine(self):
         r, _ = chat(self.c, "show me Chinese options")
