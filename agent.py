@@ -3,6 +3,13 @@ import os
 import re
 import time
 from contextvars import ContextVar
+from dataclasses import dataclass
+from functools import partial
+from typing import Awaitable, Callable, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
+from langsmith import tracing_context
 from datetime import datetime, timedelta, timezone
 from difflib import get_close_matches
 
@@ -732,27 +739,56 @@ async def browse_options(s, mem, profile, cart, call, answer):
                   options=options, **state)
 
 
-async def decide(uid, text, call):
-    p, mem = shop.state(uid)
-    s = normalize(dialogue.clean(text))
-    cart = await call("view_cart")
+class TurnState(TypedDict, total=False):
+    # One invocation per message. The durable subset lives in users.dialog.
+    message: str
+    profile: dict
+    memory: dict
+    cart: dict
+    pending: dict
+    reply: dict
+    timing: tuple[str, str]
+
+
+@dataclass(frozen=True)
+class TurnContext:
+    uid: str
+    call: Callable[..., Awaitable[dict]]
+
+
+async def _load(state: TurnState, runtime: Runtime[TurnContext]):
+    profile, memory = shop.state(runtime.context.uid)
+    cart = await runtime.context.call("view_cart")
+    return {"profile": profile, "memory": memory, "cart": cart}
+
+
+def _reply(cart, kind, message, receipt=None, **save):
+    if kind == "blocked" and not message.startswith(("I can’t", "No.", "No matching", "No more", "I couldn", "Nothing was added")):
+        message = "I can’t fulfill that request. " + message
+    response = dict(kind=kind, message=message, cart=cart, receipt=receipt)
+    if "options" in save:
+        response["options"] = save["options"]
+    return {"reply": response, "pending": save}
+
+
+async def _save(state: TurnState, runtime: Runtime[TurnContext]):
+    # A new turn must never inherit approval from a non-preview response.
+    reply, memory = state["reply"], state["memory"]
+    save = dict(state["pending"])
+    if reply["kind"] not in ("preview", "second"):
+        save.pop("cid", None)
+        save.pop("second", None)
+    if reply["cart"].get("items") and "filters" in memory:
+        save.setdefault("filters", memory["filters"])
+    shop.state(runtime.context.uid, save)
+    return {"reply": reply}
+
+
+async def _options(state: TurnState):
+    s, p, cart = state["message"], state["profile"], state["cart"]
+    mem = dict(state["memory"])
     lines = cart["items"] or []
-
-    def answer(kind, message, receipt=None, **save):
-        # Only a successful preview or the explicit second step can arm a chat checkout.
-        if kind not in ("preview", "second"):
-            save.pop("cid", None)
-            save.pop("second", None)
-        if kind == "blocked" and not message.startswith(("I can’t", "No.", "No matching", "No more", "I couldn", "Nothing was added")):
-            message = "I can’t fulfill that request. " + message
-        if cart.get("items") and "filters" not in save and "filters" in mem:
-            save["filters"] = mem["filters"]
-        shop.state(uid, save)
-        response = dict(kind=kind, message=message, cart=cart, receipt=receipt)
-        if "options" in save:
-            response["options"] = save["options"]
-        return response
-
+    answer = partial(_reply, cart)
     if mem.get("browse_pending") and s in [c.lower() for c in mem["browse_choices"]]:
         original = mem.pop("browse_pending")
         names = "|".join(x.lower() for x in mem.pop("browse_choices"))
@@ -799,13 +835,29 @@ async def decide(uid, text, call):
     comparison = compare_options(s, mem, answer)
     if comparison:
         return comparison
-    browse = await browse_options(s, mem, p, cart, call, answer)
-    if browse:
-        return browse
-    if s in suggestions.MEALS + suggestions.WEATHER:
-        return await suggestions.recommend(uid, p, cart, call, answer, s in suggestions.WEATHER)
-    if re.search(r"\b(?:nahi|nahin|nhi|mat|allergy hai|bina)\b", s):
-        return answer("clarify", "Kaunsi cheez avoid karni hai? Please name the ingredient to exclude.")
+    return {"message": s, "memory": mem}
+
+
+async def _browse(state: TurnState, runtime: Runtime[TurnContext]):
+    cart = state["cart"]
+    result = await browse_options(state["message"], state["memory"], state["profile"],
+                                  cart, runtime.context.call, partial(_reply, cart))
+    return result or {}
+
+
+async def _recommend(state: TurnState, runtime: Runtime[TurnContext]):
+    cart = state["cart"]
+    return await suggestions.recommend(runtime.context.uid, state["profile"], cart, runtime.context.call,
+                                       partial(_reply, cart), state["message"] in suggestions.WEATHER)
+
+
+async def _approval(state: TurnState, runtime: Runtime[TurnContext]):
+    s, mem, cart = state["message"], state["memory"], state["cart"]
+    call = runtime.context.call
+
+    def answer(*args, **kwargs):
+        return _reply(cart, *args, **kwargs)
+
     if mem.get("second") and s in {
         "yes",
         "confirm",
@@ -856,22 +908,50 @@ async def decide(uid, text, call):
             )
         cart = await call("view_cart")
         return answer("placed", "Order placed. I’ll show updates here.", result)
-    if s in ("track", "track order", "cancel", "cancel order", "cancel my order", "my order"):
-        last = await call("last_order")
-        if not last["ok"]:
-            return answer("clarify", "I found no active or completed order. What would you like?")
-        if "cancel" in s:
-            r = await call("cancel_order", order_id=last["order_id"])
-            return answer("status", r["status"] or r["error"], r)
-        return answer("status", last["status"], last)
+    return answer("clarify", "Please request a fresh basket preview before confirming.")
+
+
+async def _status(state: TurnState, runtime: Runtime[TurnContext]):
+    s, call = state["message"], runtime.context.call
+    answer = partial(_reply, state["cart"])
+    last = await call("last_order")
+    if not last["ok"]:
+        return answer("clarify", "I found no active or completed order. What would you like?")
+    if "cancel" in s:
+        r = await call("cancel_order", order_id=last["order_id"])
+        return answer("status", r["status"] or r["error"], r)
+    return answer("status", last["status"], last)
+
+
+async def _constraints(state: TurnState):
+    s, mem = state["message"], state["memory"]
+    lines = state["cart"]["items"] or []
+    answer = partial(_reply, state["cart"])
+    if re.search(r"\b(?:nahi|nahin|nhi|mat|allergy hai|bina)\b", s):
+        return answer("clarify", "Kaunsi cheez avoid karni hai? Please name the ingredient to exclude.")
     if re.search(r"\b(?:friends|people|group)\b", s) and re.search(r"\b(?:one|another|someone|somebody|one of)\b", s):
         return answer(
             "clarify",
             "Should every dish follow the strictest dietary and spice requirements, or would you like separate dishes?",
         )
     timing = suggestions.detect_deadline(s, bool(lines), mem.get("deadline_text"))
-    if timing:
-        return await suggestions.respond_deadline(timing, cart, p, call, answer, parse, limits_for)
+    return {"timing": timing} if timing else {}
+
+
+async def _deadline(state: TurnState, runtime: Runtime[TurnContext]):
+    cart = state["cart"]
+    return await suggestions.respond_deadline(state["timing"], cart, state["profile"], runtime.context.call,
+                                             partial(_reply, cart), parse, limits_for)
+
+
+async def _edit(state: TurnState, runtime: Runtime[TurnContext]):
+    s, p, mem = state["message"], state["profile"], state["memory"]
+    cart, call = state["cart"], runtime.context.call
+    lines = cart["items"] or []
+
+    def answer(*args, **kwargs):
+        return _reply(cart, *args, **kwargs)
+
     if s == "use fastest":
         offer = mem.get("fastest")
         if not offer or offer["expected"] != dialogue.quantities(lines):
@@ -913,6 +993,17 @@ async def decide(uid, text, call):
     if s in ("no", "clear", "clear cart", "clear basket", "empty basket"):
         cart = await call("clear_cart")
         return answer("cleared", "Cart cleared. No order placed.")
+    return {}
+
+
+async def _basket(state: TurnState, runtime: Runtime[TurnContext]):
+    s, p, mem = state["message"], state["profile"], state["memory"]
+    cart, call = state["cart"], runtime.context.call
+    lines = cart["items"] or []
+
+    def answer(*args, **kwargs):
+        return _reply(cart, *args, **kwargs)
+
     filters = {"max_price": p["budget"], **mem.get("filters", {})}
     notice = ""
     question = dialogue.basket_question(s, cart, p)
@@ -1382,3 +1473,65 @@ async def decide(uid, text, call):
         cid=prev["confirmation_id"],
         filters=filters,
     )
+
+
+def _route(state: TurnState):
+    # Route only the user's normalized input to checkout, never model output.
+    s = state["message"]
+    if re.search(r"\b(?:yes|confirm|haan)\b", s) or (s == "place order" and state["memory"].get("second")):
+        return "approval"
+    if s in ("track", "track order", "cancel", "cancel order", "cancel my order", "my order"):
+        return "status"
+    if s in suggestions.MEALS + suggestions.WEATHER:
+        return "recommend"
+    return "options" if state["memory"].get("options") or state["memory"].get("browse_pending") else "browse"
+
+
+def _after_constraints(state: TurnState):
+    if "reply" in state:
+        return "save"
+    return "deadline" if "timing" in state else "edit"
+
+
+def _build_graph():
+    graph = StateGraph(TurnState, context_schema=TurnContext)
+    for name, handler in {
+        "load": _load, "options": _options, "browse": _browse, "recommend": _recommend,
+        "approval": _approval, "status": _status, "constraints": _constraints,
+        "deadline": _deadline, "edit": _edit, "basket": _basket, "save": _save,
+    }.items():
+        graph.add_node(name, handler)
+    graph.add_edge(START, "load")
+    graph.add_conditional_edges("load", _route, ["approval", "status", "recommend", "options", "browse"])
+    for source, fallback in (("options", "browse"), ("browse", "constraints"), ("edit", "basket")):
+        graph.add_conditional_edges(source, lambda state: "reply" in state, {True: "save", False: fallback})
+    graph.add_conditional_edges("constraints", _after_constraints, ["save", "deadline", "edit"])
+    for source in ("approval", "status", "recommend", "deadline", "basket"):
+        graph.add_edge(source, "save")
+    graph.add_edge("save", END)
+    # No checkpoint replay or automatic retries for mutating MCP calls.
+    return graph.compile(name="TwiggyGenie")
+
+
+GENIE_GRAPH = _build_graph()
+
+
+async def decide(uid, text, call):
+    # Keep credentials in the request-scoped MCP closure. Only node names are exposed.
+    route = []
+    result = None
+    with tracing_context(enabled=False):
+        async for update in GENIE_GRAPH.astream(
+            {"message": normalize(dialogue.clean(text))}, context=TurnContext(uid, call),
+            stream_mode="updates",
+        ):
+            for name, delta in update.items():
+                route.append(name)
+                if name == "save":
+                    result = delta["reply"]
+    if result is None:
+        raise RuntimeError("No response from the ordering graph")
+    stats = telemetry.get()
+    if stats is not None:
+        stats.update(framework="langgraph", route=route)
+    return result

@@ -312,6 +312,7 @@ def health():
         with shop.db(False) as c:
             c.execute("SELECT 1").fetchone()
     return {
+        "orchestration": "langgraph",
         "storage": "postgresql" if shop.pool is not None else "sqlite",
         "tracking": "poll" if quick else "sse",
         "provider": os.getenv("GENIE_PROVIDER") if os.getenv("MODEL_URL") else None,

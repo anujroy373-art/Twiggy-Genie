@@ -297,6 +297,48 @@ class Features(unittest.TestCase):
         self.c = httpx.Client(base_url=BASE, headers=fresh(budget=1200), timeout=60)
         self.addCleanup(self.c.close)
 
+    def test_graph_routes_and_trace(self):
+        self.assertEqual(self.c.get("/health").json()["orchestration"], "langgraph")
+        for prompt, route in [
+            ("spicy under ₹300 in 30 min", ["load", "browse", "save"]),
+            ("which arrives first?", ["load", "options", "save"]),
+            ("yes", ["load", "approval", "save"]),
+            ("suggest a meal", ["load", "recommend", "save"]),
+            ("track order", ["load", "status", "save"]),
+        ]:
+            result, calls = chat(self.c, prompt)
+            self.assertNotIn("place_order", calls)
+            self.assertEqual(result["planner"]["framework"], "langgraph")
+            self.assertEqual(result["planner"]["route"], route)
+            self.assertFalse({"pending", "memory", "cid", "profile", "confirmation_id"} & result.keys())
+
+    def test_graph_rejects_mixed_approval(self):
+        chat(self.c, "show Chinese options")
+        preview, _ = chat(self.c, "option 1")
+        self.assertEqual(preview["kind"], "preview")
+        self.assertNotIn("confirmation_id", json.dumps(preview["planner"]))
+        for text in ["yes but make it two", "yes"]:
+            result, calls = chat(self.c, text)
+            self.assertEqual(result["kind"], "clarify")
+            self.assertEqual(result["planner"]["route"], ["load", "approval", "save"])
+            self.assertEqual(calls, ["view_cart"])
+            self.assertEqual(result["cart"]["items"], preview["cart"]["items"])
+
+    def test_parallel_graph_isolation(self):
+        other = self.enterContext(httpx.Client(base_url=BASE, headers=fresh(budget=1200), timeout=60))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
+            searches = [workers.submit(chat, c, query) for c, query in
+                        [(self.c, "show Chinese options"), (other, "show South Indian options")]]
+            options = [task.result()[0]["options"][0] for task in searches]
+            self.assertNotEqual(options[0]["id"], options[1]["id"])
+            picks = [workers.submit(chat, c, "option 1") for c in (self.c, other)]
+            for task, expected in zip(picks, options):
+                result, calls = task.result()
+                self.assertEqual(result["kind"], "preview")
+                self.assertEqual(result["cart"]["items"][0]["id"], expected["id"])
+                self.assertEqual(calls.count("add_to_cart"), 1)
+                self.assertNotIn("place_order", calls)
+
     def test_resolve_cuisine_keeps_limits(self):
         r, _ = chat(self.c, "show Chinese or South Indian options under ₹300 within 45 min without dairy and gluten")
         self.assertEqual(r["kind"], "clarify")

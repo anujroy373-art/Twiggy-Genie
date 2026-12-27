@@ -2,6 +2,12 @@
 
 This source package contains the FastAPI app, authenticated MCP server, browser UI, tests and a Render Blueprint. It excludes the three raw competition files, database, environment secrets and Gmail credentials. Only use synthetic accounts on the public service. Orders are simulated. No live URL or hosted-model score is claimed here.
 
+## LangGraph review branch
+
+Genie uses a compiled LangGraph StateGraph for every chat turn. The model can help extract preferences. The graph routes confirmations, edits, recommendations and tracking through the existing authenticated MCP tools. Dialogue stays in PostgreSQL or local SQLite.
+
+After installing requirements and seeding the catalogue as described below, start the app and check that `/health` reports `"orchestration": "langgraph"`. Ask for a dish, then ask for more options. Open **Genie activity** to see the node sequence and tool calls for each turn. No LangSmith key is needed.
+
 ## PostgreSQL storage
 
 Use a dedicated empty Neon database. Set `DATABASE_URL` privately on the service to its pooled PostgreSQL URI with TLS enabled. Never commit the URI. Keep the existing Gmail, catalogue and model variables. For local Windows testing, run `START.cmd neon` and paste the URI at the hidden prompt.
@@ -198,7 +204,7 @@ All tool names are also POST routes under /api/commerce/. Scalar arguments use q
 
 ## Measured evaluation
 
-Local run using all 40 supplied intents, the rules planner, a single process, default city centres, no display delay and a new identity per case. The evaluator times the interaction and verification calls after creating the identity. It counts agent tool calls across all turns, excluding verification reads, session initialization and tool discovery.
+Local PostgreSQL run using all 40 supplied intents, the rules planner, a single process, default city centres, no display delay and a new identity per case. The evaluator times the interaction and verification calls after creating the identity. It counts agent tool calls across all turns, excluding verification reads, session initialization and tool discovery.
 
 | Measure | Result |
 |---|---:|
@@ -207,10 +213,10 @@ Local run using all 40 supplied intents, the rules planner, a single process, de
 | Clarifications | 7 |
 | Blocked searches | 16 |
 | Detected constraint violations | 0 |
-| Mean agent tool calls per case | 4.35 |
-| Mean measured case latency | 299.7 ms |
-| 95th percentile case latency | 560 ms |
-| Cases offering user-selectable alternatives | 14 |
+| Mean agent tool calls per case | 4.175 |
+| Mean measured case latency | 273.1 ms |
+| 95th percentile case latency | 514 ms |
+| Cases offering user-selectable alternatives | 7 |
 | Model API spend | USD 0 |
 
 These are local checks against public examples. The 40 prompts contain repetitions across cities. A pass can mean a correct clarification or refusal. The evaluator checks cart data against source records, profile constraints, premature checkout, selected prompt-specific requirements and receipt matching after yes. It cannot establish semantic correctness for arbitrary language or predict the hidden score. The measured cost excludes hosting and local CPU.
@@ -242,11 +248,11 @@ I ran the same evaluate.py --regressions against both servers. history.json (bef
 | Cancellation | Pass | Pass |
 | Unavailable pizza request leaves basket empty | Fail | Pass |
 
-Both releases scored 35/40 on the public suite. The upgraded planner makes additional fallback searches, increasing mean calls from 3.95 to 4.35. The reported latency is from one local run with WORD_DELAY=0 and will vary. The 53 unittest checks include six tests with simulated provider responses. The 12 targeted scenarios are independent of that count. A score on these checks cannot establish safety on all inputs.
+The LangGraph branch passed 82 tests on each of SQLite and local PostgreSQL. Both rules-only runs scored 35/40 with zero detected violations. These runs did not test live model responses or Gmail delivery. Latency varies by environment.
 
 ## Additional release checks
 
-The official MCP Python client passed all 28 locally authored checks in client.py --contract. See mcp_results.json. The 59 unit/integration checks include a clock-based preview-expiry test. The 12 regression checks are separate. The competition’s private tasks remain unknown.
+The official MCP Python client passed all 28 locally authored checks in client.py --contract. See mcp_results.json. The 82 unit/integration checks include a clock-based preview-expiry test. The 12 regression checks are separate. The competition’s private tasks remain unknown.
 
 Optional browser checks use a disposable database and synthetic accounts. Run these commands inside the virtual environment. A compatible installed Chromium executable can also be specified in CHROME_PATH.
 

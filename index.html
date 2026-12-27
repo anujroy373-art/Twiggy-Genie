@@ -1845,6 +1845,8 @@ async function send(text) {
             $("mode").textContent = x.planner.mode === "model_error"
               ? "Genie · Model unavailable"
               : "Genie · " + (x.planner.model || "Local rules");
+          if (x.planner?.route?.length)
+            node($("trace"), "div", "LangGraph · " + x.planner.route.join(" → "));
           if (x.planner?.model)
             node(
               $("trace"),
