@@ -108,6 +108,18 @@ def normalize(s):
     s = re.sub(r"^(?:bhai|yaar|genie)[, ]+", "", s)
     if s in EXACT:
         return EXACT[s]
+    # Normalize only complete, unambiguous follow-up requests.
+    # Never strip qualifications from an approval or a compound edit.
+    followup = re.fullmatch(
+        r"(?:can you |could you |would you )?(?:make|change|set) (?:the )?(?:quantity|serving count|number of servings) (?:to )?(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten)",
+        s,
+    )
+    if followup:
+        return "make it " + followup[1]
+    if s in ("give me one more of the same", "another serving of the same dish"):
+        return "one more"
+    if s in ("can you make it less spicy", "could you make it milder", "make it milder"):
+        return "less spicy"
     s = re.sub(r"\b(?:rupe|rupay|rupaye|rupaiye)\b", "rupees", s)
     s = re.sub(r"\b(?:sau rupaye|sau rupees)\b", "100 rupees", s) if s.startswith("sau ") else s
     s = re.sub(r"\b(\d+)\s*(?:rupees )?tak\b", r"within ₹\1", s)
