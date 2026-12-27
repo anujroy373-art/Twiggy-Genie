@@ -1,5 +1,16 @@
 # How a sentence becomes an order
 
+## Turn routing in agent.py
+
+Each request starts with fresh typed TurnState. TurnContext supplies the user ID and authenticated MCP callable. The load node reads saved dialogue and the current basket. Conditional edges choose the next step.
+
+- Approval validates the user's own words and the pending preview. Only this path can request placement.
+- Status handles tracking and cancellation. Recommend handles meal and weather suggestions.
+- Options resolves a follow-up before browse starts a new search. Unresolved requests continue to constraints, then deadline or edit and basket as needed.
+- Save persists the dialogue for the next turn. A completed reply skips further action nodes.
+
+The graph is compiled once without replay or automatic retries of mutations. External LangSmith tracing is disabled during execution. The UI receives node names in planner.route alongside the existing tool trace.
+
 ## 1. The mental model
 
 Imagine a waiter, a shared order pad and a cashier. The waiter understands imperfect language. The order pad has strict fields. The cashier checks the actual prices and can reject an invalid purchase. Genie plays the waiter, MCP defines the pad, and commerce.py acts as the cashier. The restaurant descriptions are advertisements. They have no authority over any of the three.
@@ -8,7 +19,7 @@ The code has three logical components running in one process. This keeps deploym
 
 ```mermaid
 flowchart TD
-  U[Browser] -->|POST /api/chat| G[Genie planner]
+  U[Browser] -->|POST /api/chat| G[LangGraph planner]
   G -->|MCP client| M[Authenticated /mcp]
   X[External MCP client] --> M
   M --> T[Typed tool functions]

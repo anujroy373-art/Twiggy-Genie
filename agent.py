@@ -3,6 +3,13 @@ import os
 import re
 import time
 from contextvars import ContextVar
+from dataclasses import dataclass
+from functools import partial
+from typing import Awaitable, Callable, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
+from langsmith import tracing_context
 from datetime import datetime, timedelta, timezone
 from difflib import get_close_matches
 
@@ -247,7 +254,7 @@ def number(pattern, s, default):
     return int(m[1]) if m else default
 
 
-async def parse(s, deadline_search=False):
+async def parse(s, deadline_search=False, *, carry=None):
     s = s.lower()
     original = s
     try:
@@ -421,6 +428,9 @@ async def parse(s, deadline_search=False):
         plan.max_spice = 2
     elif "spicy" in s:
         plan.min_spice = 4
+    if carry is not None:
+        carry.update(max_price=plan.max_price, max_eta=plan.max_eta, diet=plan.diet,
+                     exclude_allergens=plan.exclude_allergens, quantity=plan.quantity)
     for cuisine in CUISINES:
         if cuisine.lower().removesuffix("s") in s:
             plan.cuisine = cuisine
@@ -488,18 +498,136 @@ def option_context(mem):
     return {k: v for k, v in mem.items() if k.startswith("browse_") or k in ("options", "option_plan", "filters")}
 
 
-def option_detail(s, mem, answer):
-    """Keep option numbers stable during read-only follow-up questions."""
-    options = mem.get("options", [])
-    match = re.fullmatch(
-        r"(?:tell me (?:more )?about|what(?:'s| is) in|details (?:on|for)|allergens (?:in|for)|"
-        r"how spicy is|how much is|what about|what is the eta for|when will) "
-        r"(?:option|choice) ?(\d+)(?: arrive)?", s)
-    if not match or not options:
-        return
-    index = int(match[1]) if len(match[1]) <= 2 else 0
-    if not 1 <= index <= len(options):
-        return answer("clarify", f"Choose an option from 1 to {len(options)}.", **option_context(mem))
+# References belong to the current numbered list. A new search drops the focus.
+ORDINAL = {"first": 1, "second": 2, "third": 3, "one": 1, "two": 2, "three": 3}
+REF = r"(?:the )?(?:(?:option|choice) ?(?:\d+|one|two|three)|(?:first|second|third|last)(?: one| option)?|it|that(?: one)?|this(?: one)?)"
+
+
+def resolve_ref(ref, mem):
+    token = re.sub(r"^(?:the )?(?:option|choice)? *", "", ref).split()[0]
+    options = mem["options"]
+    if token in ("it", "this", "that"):
+        return mem.get("focus", 1 if len(options) == 1 else None)
+    if token == "last":
+        return len(options)
+    index = ORDINAL.get(token) or (int(token) if token.isdigit() and len(token) <= 2 else 0)
+    return index if 1 <= index <= len(options) else None
+
+
+def contextual_option(s, mem, cart, profile, answer):
+    opts = mem["options"]
+
+    def ask():
+        return answer("clarify", f"Which option do you mean? Choose 1 to {len(opts)}.",
+                      **option_context(mem))
+
+    info = re.fullmatch(rf"(tell me (?:more )?about|how spicy is|how much is|what about|details (?:on|for)|allergens (?:in|for)|what(?:'s| is) in|what is the eta for|when will|how long for) ({REF})(?: arrive)?", s)
+    allergy = re.fullmatch(rf"does ({REF}) (?:have|contain|include) (.+)", s)
+    if info or allergy:
+        i = resolve_ref(info[2] if info else allergy[1], mem)
+        if not i:
+            return ask()
+        if info:
+            return option_detail(i, mem, answer)
+        o = opts[i-1]
+        tags = shop.allergens([allergy[2]])
+        if not tags <= shop.ALL:
+            return answer("clarify", "I can't verify that ingredient. Which menu allergen should I check?",
+                          focus=i, **option_context(mem))
+        found = tags.intersection(shop.D[o["id"]]["allergens"])
+        label = "lists " + ", ".join(sorted(found)) if found else "doesn't list " + ", ".join(sorted(tags))
+        return answer("information", f"The menu for {o['name']} {label.replace('_', ' ')}. "
+                      "Cross-contact is unknown. Check with the restaurant if you have an allergy.",
+                      focus=i, **option_context(mem))
+
+    subset = re.fullmatch(r"which (?:ones?|of these) (?:are|is) ((?:under|within|below) .+)", s)
+    if subset:
+        try:
+            rest, caps = read_caps(subset[1])
+        except ValueError as error:
+            return answer("clarify", str(error), **option_context(mem))
+        if rest.strip():
+            return answer("clarify", "Which price or delivery limit should I compare?", **option_context(mem))
+        ids = [i for i, o in enumerate(opts, 1) if o["total"] <= caps.price and o["eta"] <= caps.minutes]
+        if not ids:
+            return answer("information", "None of these match. Would you like more options?", **option_context(mem))
+        return compare_options("compare", mem, answer, ids)
+
+    pair = re.fullmatch(r"compare (?:options? )?(\d+) (?:and|vs|with) (?:option )?(\d+)", s)
+    if pair:
+        ids = [resolve_ref("option " + n, mem) for n in pair.groups()]
+        if None in ids or ids[0] == ids[1]:
+            return ask()
+        return compare_options("compare", mem, answer, ids)
+
+    relative = re.fullmatch(rf"(?:(?:show|find|suggest|give)(?: me)? )?(?:something |anything |options? )?(cheaper|faster) than ({REF})", s)
+    if relative:
+        i = resolve_ref(relative[2], mem)
+        if not i:
+            return ask()
+        o = opts[i-1]
+        plan = dict(mem.get("option_plan") or mem.get("filters", {}))
+        if relative[1] == "cheaper":
+            plan["max_price"] = min(plan.get("max_price", 100000), cart["total"] + o["total"] - 1)
+        else:
+            if o["eta"] <= 1:
+                return answer("blocked", "No shorter ETA is available.", **option_context(mem))
+            plan["max_eta"] = min(plan.get("max_eta", 10000), o["eta"] - 1)
+        return {"message": "show options", "memory": dict(mem, option_plan=plan)}
+
+    # A qualified selection must never fall back to an unfiltered option.
+    qualified = re.fullmatch(rf"(add|choose|pick|select) ({REF})[, ]+(?:but |only )?((?:no|without|avoid|exclude) .+)", s)
+    if qualified:
+        phrase = qualified[3]
+        extra = shop.allergens(EXCLUSION.findall(phrase))
+        if not extra or EXCLUSION.sub("", phrase).strip():
+            return answer("clarify", "Which listed allergen should I exclude? Nothing was added.")
+        plan = dict(mem.get("option_plan") or mem.get("filters", {}))
+        plan["exclude_allergens"] = sorted(set(plan.get("exclude_allergens", [])) | extra)
+        i = resolve_ref(qualified[2], mem)
+        if not i:
+            return answer("clarify", "Which option number should I check?", option_plan=plan, options=opts)
+        o = opts[i-1]
+        denied = extra.intersection(shop.D[o["id"]]["allergens"])
+        if denied:
+            tags = ", ".join(sorted(denied)).replace("_", " ")
+            context = dict(option_context(mem), option_plan=plan)
+            context.pop("options", None)
+            return answer("blocked", f"{o['name']} lists {tags}. Nothing added. Ask for more options without {tags}.",
+                          **context)
+        mem = dict(mem, option_plan=plan)
+        s = f"add option {i}"
+
+    qty = r"(\d+|" + "|".join(NUM) + r")"
+    pick = re.fullmatch(rf"(?:add|choose|pick|select|go with|i'll take|i want) (?:{qty} (?:servings? )?of )?({REF})", s)
+    if not pick:
+        pick = re.fullmatch(rf"{qty} (?:servings? )?of ({REF})", s)
+    if pick:
+        i = resolve_ref(pick[2], mem)
+        if not i:
+            return ask()
+        plan = dict(mem.get("option_plan") or mem.get("filters", {}))
+        if pick[1]:
+            raw = pick[1]
+            count = NUM.get(raw) or (int(raw) if len(raw) <= 2 else 0)
+            if not 1 <= count <= 99:
+                return answer("clarify", "How many servings, from 1 to 99?", **option_context(mem))
+            plan["quantity"] = count
+        limit = min(profile["budget"], dialogue.cap(cart, profile), plan.get("max_price", 100000))
+        total = cart["total"] + shop.D[opts[i-1]["id"]]["price"] * plan.get("quantity", 1)
+        if total > limit:
+            return answer("blocked", f"₹{total} exceeds your ₹{limit} limit. Which option or quantity would you prefer?",
+                          **option_context(mem))
+        return {"message": f"option {i}", "memory": dict(mem, option_plan=plan)}
+    if (re.search(r"\b(?:that one|this one|option \d+|the (?:first|second|third|last) one)\b", s)
+            and re.search(r"\b(?:add|pick|take|choose|select)\b", s)
+            and not re.fullmatch(r"(?:i'll take|i will take|let's go with) (?:the )?option [123]", s)):
+        return answer("clarify", "Please specify one option and quantity at a time. Which option should I use?",
+                      **option_context(mem))
+
+
+def option_detail(index, mem, answer):
+    options = mem["options"]
     item = options[index-1]
     dish = shop.D[item["id"]]
     store = shop.R[dish["restaurant_id"]]
@@ -508,7 +636,7 @@ def option_detail(s, mem, answer):
                   f"Option {index}: {item['name']} at {store['name']} · ₹{item['total']} · "
                   f"{item['eta']} min · spice {dish['spice_level']}/5 · rated {dish['rating']}/5. "
                   f"Menu allergens: {tags}. The menu does not verify cross-contact. "
-                  f"Say ‘add option {index}’ to review your basket.", **option_context(mem))
+                  f"Say ‘add option {index}’ to review your basket.", focus=index, **option_context(mem))
 
 
 def best_options(options, metric):
@@ -524,7 +652,7 @@ def best_options(options, metric):
     return [(i, o) for i, o in enumerate(options, 1) if score(o) == best]
 
 
-def compare_options(s, mem, answer):
+def compare_options(s, mem, answer, ids=None):
     options = mem.get("options")
     if not options:
         return
@@ -535,6 +663,8 @@ def compare_options(s, mem, answer):
             or metric and re.fullmatch(r"(?:which|what)(?: one| option)?(?: is|'s)(?: the)? " + metric, s)):
         return
     rows = best_options(options, metric) if metric else list(enumerate(options, 1))
+    if ids:
+        rows = [(i, options[i-1]) for i in ids]
     info = []
     for i, opt in rows:
         d = shop.D[opt["id"]]
@@ -542,7 +672,7 @@ def compare_options(s, mem, answer):
                     f"spice {d['spice_level']}/5 · rated {d['rating']}/5")
     title = (metric.capitalize() + " among these") if metric else "Your choices"
     return answer("information", title + ": " + " | ".join(info) + ". Choose an option number to add it.",
-                  **option_context(mem))
+                  focus=rows[0][0] if len(rows) == 1 else None, **option_context(mem))
 
 
 def short_search(s):
@@ -570,6 +700,11 @@ async def browse_options(s, mem, profile, cart, call, answer):
     previous = mem.get("option_plan") or mem.get("filters") or {}
     context = option_context(mem)
     follow = bool(mem.get("options")) or "browse_seen" in mem
+    if s not in ("aur dikhao", "aur kuch dikhao", "aur options dikhao") and re.search(r"\bdikhao\b", s):
+        s = re.sub(r"\b(?:mujhe|lekin|hone chahiye|chahiye|par)\b", " ", s)
+        s = "show " + " ".join(s.replace("dikhao", " ").split())
+    if follow:
+        s = re.sub(r" (?:excluding|except|apart from) (?:the )?(?:previous|earlier|last) (?:suggestions|options|ones|choices)$", " more", s)
     if follow and not lines:
         s = re.sub(r"^(?:make (?:it|that)|something|a bit) (less spicy|milder|mild|spicier|cheaper|faster)$", r"\1", s)
         if s in ("spicier", "more spicy", "extra spicy"):
@@ -732,27 +867,70 @@ async def browse_options(s, mem, profile, cart, call, answer):
                   options=options, **state)
 
 
-async def decide(uid, text, call):
-    p, mem = shop.state(uid)
-    s = normalize(dialogue.clean(text))
-    cart = await call("view_cart")
+class TurnState(TypedDict, total=False):
+    # One invocation per message. The durable subset lives in users.dialog.
+    message: str
+    profile: dict
+    memory: dict
+    cart: dict
+    pending: dict
+    reply: dict
+    timing: tuple[str, str]
+    edit_limit: int
+
+
+@dataclass(frozen=True)
+class TurnContext:
+    uid: str
+    call: Callable[..., Awaitable[dict]]
+
+
+async def _load(state: TurnState, runtime: Runtime[TurnContext]):
+    profile, memory = shop.state(runtime.context.uid)
+    cart = await runtime.context.call("view_cart")
+    return {"profile": profile, "memory": memory, "cart": cart}
+
+
+def _reply(cart, kind, message, receipt=None, **save):
+    if kind == "blocked" and not message.startswith(("I can’t", "No.", "No matching", "No more", "I couldn", "Nothing was added")):
+        message = "I can’t fulfill that request. " + message
+    response = dict(kind=kind, message=message, cart=cart, receipt=receipt)
+    if "options" in save:
+        response["options"] = save["options"]
+    return {"reply": response, "pending": save}
+
+
+def scoped_cart(state):
+    """Carry search restrictions into another ordering path until a basket exists."""
+    cart = state["cart"]
+    plan = state["memory"].get("option_plan")
+    if cart["items"] or not plan:
+        return cart
+    return dict(cart, limits=shop.tighten(cart["limits"], limits_for(plan)))
+
+
+async def _save(state: TurnState, runtime: Runtime[TurnContext]):
+    # A new turn must never inherit approval from a non-preview response.
+    reply, memory = state["reply"], state["memory"]
+    save = dict(state["pending"])
+    if reply["kind"] not in ("preview", "second"):
+        save.pop("cid", None)
+        save.pop("second", None)
+    if reply["cart"].get("items") and "filters" in memory:
+        save.setdefault("filters", memory["filters"])
+    if not reply["cart"]["items"] and reply["kind"] in ("clarify", "information", "blocked", "suggestions"):
+        if "option_plan" in memory:
+            save.setdefault("option_plan", memory["option_plan"])
+    previous = memory.get("cid")
+    shop.state(runtime.context.uid, save, retire=previous if previous != save.get("cid") else None)
+    return {"reply": reply}
+
+
+async def _options(state: TurnState):
+    s, p, cart = state["message"], state["profile"], state["cart"]
+    mem = dict(state["memory"])
     lines = cart["items"] or []
-
-    def answer(kind, message, receipt=None, **save):
-        # Only a successful preview or the explicit second step can arm a chat checkout.
-        if kind not in ("preview", "second"):
-            save.pop("cid", None)
-            save.pop("second", None)
-        if kind == "blocked" and not message.startswith(("I can’t", "No.", "No matching", "No more", "I couldn", "Nothing was added")):
-            message = "I can’t fulfill that request. " + message
-        if cart.get("items") and "filters" not in save and "filters" in mem:
-            save["filters"] = mem["filters"]
-        shop.state(uid, save)
-        response = dict(kind=kind, message=message, cart=cart, receipt=receipt)
-        if "options" in save:
-            response["options"] = save["options"]
-        return response
-
+    answer = partial(_reply, cart)
     if mem.get("browse_pending") and s in [c.lower() for c in mem["browse_choices"]]:
         original = mem.pop("browse_pending")
         names = "|".join(x.lower() for x in mem.pop("browse_choices"))
@@ -760,7 +938,7 @@ async def decide(uid, text, call):
         s = re.sub(r"\b(?:" + names + r")\b", lambda m: m[0] if m[0] == selected_cuisine else "", original)
         s = re.sub(r"\s+", " ", re.sub(r"\bor\b", "", s)).strip()
     if mem.get("options"):
-        detail = option_detail(s, mem, answer)
+        detail = contextual_option(s, mem, cart, p, answer)
         if detail:
             return detail
         options = mem["options"]
@@ -778,7 +956,7 @@ async def decide(uid, text, call):
             qty = NUM.get(raw) or (int(raw) if len(raw) <= 2 else 0)
             if not 1 <= qty <= 99:
                 return answer("clarify", "How many servings, from 1 to 99?", **option_context(mem))
-            plan = dict(mem.get("option_plan", {}), quantity=qty)
+            plan = dict(mem.get("option_plan") or mem.get("filters", {}), quantity=qty)
             limit = min(p["budget"], plan.get("max_price", 100000))
             choices = [dict(o, total=qty * shop.D[o["id"]]["price"]) for o in options]
             # Re-number the displayed choices together with the stored selection list.
@@ -799,13 +977,33 @@ async def decide(uid, text, call):
     comparison = compare_options(s, mem, answer)
     if comparison:
         return comparison
-    browse = await browse_options(s, mem, p, cart, call, answer)
-    if browse:
-        return browse
-    if s in suggestions.MEALS + suggestions.WEATHER:
-        return await suggestions.recommend(uid, p, cart, call, answer, s in suggestions.WEATHER)
-    if re.search(r"\b(?:nahi|nahin|nhi|mat|allergy hai|bina)\b", s):
-        return answer("clarify", "Kaunsi cheez avoid karni hai? Please name the ingredient to exclude.")
+    return {"message": s, "memory": mem}
+
+
+async def _browse(state: TurnState, runtime: Runtime[TurnContext]):
+    cart = state["cart"]
+    result = await browse_options(state["message"], state["memory"], state["profile"],
+                                  cart, runtime.context.call, partial(_reply, cart))
+    return result or {}
+
+
+async def _recommend(state: TurnState, runtime: Runtime[TurnContext]):
+    cart = state["cart"]
+    result = await suggestions.recommend(runtime.context.uid, state["profile"], scoped_cart(state),
+                                            runtime.context.call, partial(_reply, cart),
+                                            state["message"] in suggestions.WEATHER)
+    if "option_plan" in result["pending"]:
+        result["pending"]["option_plan"] = dict(state["memory"].get("option_plan", {}), quantity=1)
+    return result
+
+
+async def _approval(state: TurnState, runtime: Runtime[TurnContext]):
+    s, mem, cart = state["message"], state["memory"], state["cart"]
+    call = runtime.context.call
+
+    def answer(*args, **kwargs):
+        return _reply(cart, *args, **kwargs)
+
     if mem.get("second") and s in {
         "yes",
         "confirm",
@@ -856,22 +1054,74 @@ async def decide(uid, text, call):
             )
         cart = await call("view_cart")
         return answer("placed", "Order placed. I’ll show updates here.", result)
-    if s in ("track", "track order", "cancel", "cancel order", "cancel my order", "my order"):
-        last = await call("last_order")
-        if not last["ok"]:
-            return answer("clarify", "I found no active or completed order. What would you like?")
-        if "cancel" in s:
-            r = await call("cancel_order", order_id=last["order_id"])
-            return answer("status", r["status"] or r["error"], r)
-        return answer("status", last["status"], last)
+    return answer("clarify", "Please request a fresh basket preview before confirming.")
+
+
+async def _status(state: TurnState, runtime: Runtime[TurnContext]):
+    s, call = state["message"], runtime.context.call
+    answer = partial(_reply, state["cart"])
+    last = await call("last_order")
+    if not last["ok"]:
+        return answer("clarify", "I found no active or completed order. What would you like?")
+    if "cancel" in s:
+        r = await call("cancel_order", order_id=last["order_id"])
+        return answer("status", r["status"] or r["error"], r)
+    return answer("status", last["status"], last)
+
+
+async def _constraints(state: TurnState):
+    s, mem = state["message"], state["memory"]
+    lines = state["cart"]["items"] or []
+    answer = partial(_reply, state["cart"])
+    if re.search(r"\b(?:nahi|nahin|nhi|mat|allergy hai|bina)\b", s):
+        return answer("clarify", "Kaunsi cheez avoid karni hai? Please name the ingredient to exclude.")
     if re.search(r"\b(?:friends|people|group)\b", s) and re.search(r"\b(?:one|another|someone|somebody|one of)\b", s):
         return answer(
             "clarify",
             "Should every dish follow the strictest dietary and spice requirements, or would you like separate dishes?",
         )
     timing = suggestions.detect_deadline(s, bool(lines), mem.get("deadline_text"))
-    if timing:
-        return await suggestions.respond_deadline(timing, cart, p, call, answer, parse, limits_for)
+    return {"timing": timing} if timing else {}
+
+
+async def _deadline(state: TurnState, runtime: Runtime[TurnContext]):
+    cart = state["cart"]
+    return await suggestions.respond_deadline(state["timing"], scoped_cart(state), state["profile"], runtime.context.call,
+                                             partial(_reply, cart), parse, limits_for)
+
+
+async def _edit(state: TurnState, runtime: Runtime[TurnContext]):
+    s, p, mem = state["message"], state["profile"], state["memory"]
+    cart, call = state["cart"], runtime.context.call
+    lines = cart["items"] or []
+
+    def answer(*args, **kwargs):
+        return _reply(cart, *args, **kwargs)
+
+    # Parse bounded quantity edits before a model can propose a different change.
+    edit_text = re.sub(r"^(?:actually|instead|wait)[, ]+", "", s)
+    if lines and re.match(r"^(?:make |set |change |remove |delete |double )", edit_text):
+        try:
+            bare, caps = read_caps(edit_text)
+        except ValueError as exc:
+            return answer("clarify", str(exc))
+        bare = " ".join(bare.strip(", ").split())
+        position = re.fullmatch(r"(?:remove|delete) (?:the )?(first|second|third|last|\d+) (?:item|line|dish)", bare)
+        if position:
+            word = position[1]
+            index = len(lines) if word == "last" else ORDINAL.get(word, 0) or int(word)
+            if not 1 <= index <= len(lines):
+                return answer("clarify", f"Your basket has {len(lines)} lines. Which dish should I remove?")
+            bare = "remove " + lines[index-1]["id"].lower()
+        if dialogue.quantity_request(bare) or position or bare in ("double it", "double that", "double the quantity"):
+            if caps.each < 100000 or caps.minutes < 10000:
+                return answer("clarify", "Please specify one total basket budget for this edit. Nothing changed.")
+            return {"message": bare, "edit_limit": caps.price}
+
+    if s in ("start over", "reset search", "new search"):
+        if lines:
+            return answer("clarify", "Your basket is unchanged. Say clear basket to start over. What would you like to do?")
+        return answer("reset", "Search reset. Your saved profile still applies. What would you like?")
     if s == "use fastest":
         offer = mem.get("fastest")
         if not offer or offer["expected"] != dialogue.quantities(lines):
@@ -888,7 +1138,7 @@ async def decide(uid, text, call):
     else:
         operation = await dialogue.transform(s, cart, p, call, parse, limits_for)
     if operation is None and not s.startswith(("remove ", "clear ", "swap ", "replace ")):
-        operation = await dialogue.pair(s, cart, p, call, parse, limits_for)
+        operation = await dialogue.pair(s, scoped_cart(state), p, call, parse, limits_for)
     if operation:
         kind, value = operation
         if kind != "update":
@@ -900,7 +1150,7 @@ async def decide(uid, text, call):
                 value["error"] + ". Check the current basket before retrying.",
             )
         cart = value
-        prev = await call("preview_order")
+        prev = await call("preview_order", expected=dialogue.quantities(cart["items"]))
         if not prev["ok"] or prev["items"] != cart["items"]:
             cart = await call("view_cart")
             return answer("clarify", "The basket changed. Request a fresh preview?")
@@ -913,6 +1163,17 @@ async def decide(uid, text, call):
     if s in ("no", "clear", "clear cart", "clear basket", "empty basket"):
         cart = await call("clear_cart")
         return answer("cleared", "Cart cleared. No order placed.")
+    return {}
+
+
+async def _basket(state: TurnState, runtime: Runtime[TurnContext]):
+    s, p, mem = state["message"], state["profile"], state["memory"]
+    cart, call = state["cart"], runtime.context.call
+    lines = cart["items"] or []
+
+    def answer(*args, **kwargs):
+        return _reply(cart, *args, **kwargs)
+
     filters = {"max_price": p["budget"], **mem.get("filters", {})}
     notice = ""
     question = dialogue.basket_question(s, cart, p)
@@ -951,21 +1212,25 @@ async def decide(uid, text, call):
             if s in (o["name"].lower(), "add " + o["name"].lower()):
                 s = f"option {i}"
     edit = dialogue.quantity_request(s)
+    if re.fullmatch(r"remove d[0-9]+", s):
+        edit = ("set", 0, s.split()[1])
     if s in ("double it", "double that", "double the quantity"):
         edit = ("double", 2, "")
+    edit_limit = state.get("edit_limit", 100000)
     if not edit and mem.get("pending_edit"):
-        state = mem["pending_edit"]
-        if state["expected"] == dialogue.quantities(lines):
+        pending = mem["pending_edit"]
+        if pending["expected"] == dialogue.quantities(lines):
             target = dialogue.matches(lines, s)
             if len(target) == 1:
-                edit = (*state["action"], s)
+                edit = (*pending["action"], s)
+                edit_limit = pending.get("edit_limit", 100000)
     if s == "remove":
         return answer("clarify", "Which dish should I remove?")
     if edit and not lines:
         return answer("clarify", "Your basket is empty. Which dish should I start with?")
     if edit:
         op, n, hint = edit
-        selected = [x for x in lines if not hint or hint in x["name"].lower()]
+        selected = dialogue.matches(lines, hint) if hint else lines
         if len(selected) != 1:
             return answer(
                 "clarify",
@@ -973,6 +1238,7 @@ async def decide(uid, text, call):
                 pending_edit={
                     "expected": dialogue.quantities(lines),
                     "action": [op, n],
+                    "edit_limit": edit_limit,
                 },
             )
         line = selected[0]
@@ -986,9 +1252,9 @@ async def decide(uid, text, call):
                 f"You have {old_q} × {line['name']}. How many would you like, from 1 to 99?",
             )
         total = cart["total"] + (new_q - old_q) * line["price"]
-        limit = dialogue.cap(cart, p)
+        limit = min(dialogue.cap(cart, p), edit_limit)
         if total > limit:
-            maximum = old_q + (limit - cart["total"]) // line["price"]
+            maximum = max(0, old_q + (limit - cart["total"]) // line["price"])
             return answer(
                 "blocked",
                 f"{new_q} × {line['name']} would bring the basket to ₹{total}, ₹{total - limit} over your ₹{limit} limit. Up to {maximum} fit. I've kept {old_q}.",
@@ -1116,7 +1382,8 @@ async def decide(uid, text, call):
         if not lines:
             return answer("clarify", "Which restaurant or cuisine would you like to browse?")
         return await compatible("", {"quantity": 1})
-    cheaper = s in ("cheaper", "something cheaper", "sasta", "kuch sasta")
+    both = bool(re.fullmatch(r"(?:something |make it )?(?:cheaper and (?:less spicy|milder)|(?:less spicy|milder) and cheaper)", s))
+    cheaper = both or s in ("cheaper", "something cheaper", "sasta", "kuch sasta")
     swap = (
         bool(
             re.fullmatch(
@@ -1161,13 +1428,13 @@ async def decide(uid, text, call):
             desired[line["id"]] = new_q
         else:
             desired.pop(line["id"])
-        cart = await dialogue.commit(call, cart, desired)
+        cart = await dialogue.commit(call, cart, desired, {"max_total": limit})
     elif swap or s not in ("preview", "view cart", "cart", "checkout"):
         remaining = cart["total"] or 0
         if swap:
             old = lines[0]
             remaining -= old["subtotal"]
-            if not cheaper and old["spice_level"] == 1:
+            if (both or not cheaper) and old["spice_level"] == 1:
                 return answer(
                     "blocked",
                     "This dish is already at the lowest spice level. Would you like another dish?",
@@ -1179,7 +1446,7 @@ async def decide(uid, text, call):
                 query="",
                 cuisine="",
                 min_spice=1,
-                max_spice=5 if cheaper else old["spice_level"] - 1,
+                max_spice=5 if cheaper and not both else old["spice_level"] - 1,
             )
         else:
             if lines and s.startswith(
@@ -1224,7 +1491,8 @@ async def decide(uid, text, call):
             request = s
             if not lines and mem.get("pending") and not s.startswith(("order ", "get me ", "start over")):
                 request = mem["pending"] + " " + s
-            filters, question = await parse(request)
+            carry = {}
+            filters, question = await parse(request, carry=carry)
             if question:
                 if (
                     lines
@@ -1238,8 +1506,11 @@ async def decide(uid, text, call):
                         f"I couldn't find {s.split()[-1]} on the menu at {lines[0]['restaurant']}.",
                         {"quantity": 1},
                     )
-                if not lines and question == "Which dish or cuisine should I look for?" and len(request) < 300:
-                    return answer("clarify", question, pending=request)
+                if not lines and carry and question in ("Which dish or cuisine should I look for?", "What dish or cuisine would you like?"):
+                    limits = shop.tighten(scoped_cart(state)["limits"], limits_for(carry))
+                    carry.update(max_price=limits["max_total"], max_eta=limits["max_eta"],
+                                 diet=limits["diet"], exclude_allergens=limits["exclude_allergens"])
+                    return answer("clarify", question, pending=request[:300], option_plan=carry)
                 if question.startswith(("I can’t verify", "I can only check", "Those ingredients conflict")):
                     return answer("blocked", "Nothing was added. " + question)
                 return answer("clarify", question)
@@ -1251,7 +1522,7 @@ async def decide(uid, text, call):
                         filters,
                     )
                 filters["restaurant_id"] = rid
-        locked = shop.tighten(cart.get("limits") or {}, limits_for(filters))
+        locked = shop.tighten(scoped_cart(state).get("limits") or {}, limits_for(filters))
         filters.update(
             max_price=locked["max_total"],
             max_eta=locked["max_eta"],
@@ -1322,6 +1593,7 @@ async def decide(uid, text, call):
                         "blocked",
                         f"{reason} Nothing added. Alternatives for {q}: {labels}. Choose an option number to preview it.",
                         filters=filters,
+                        option_plan=filters,
                         options=options,
                     )
             return answer(
@@ -1353,7 +1625,7 @@ async def decide(uid, text, call):
         return answer("blocked", reason, filters=filters)
     if not cart["items"]:
         return answer("cleared", notice + "Your basket is empty. Nothing was ordered.")
-    prev = await call("preview_order")
+    prev = await call("preview_order", expected=dialogue.quantities(cart["items"]))
     if not prev["ok"]:
         return answer("blocked", prev["error"])
     if prev["items"] != cart["items"]:
@@ -1382,3 +1654,65 @@ async def decide(uid, text, call):
         cid=prev["confirmation_id"],
         filters=filters,
     )
+
+
+def _route(state: TurnState):
+    # Route only the user's normalized input to checkout, never model output.
+    s = state["message"]
+    if re.search(r"\b(?:yes|confirm|haan)\b", s) or (s == "place order" and state["memory"].get("second")):
+        return "approval"
+    if s in ("track", "track order", "cancel", "cancel order", "cancel my order", "my order"):
+        return "status"
+    if s in suggestions.MEALS + suggestions.WEATHER:
+        return "recommend"
+    return "options" if state["memory"].get("options") or state["memory"].get("browse_pending") else "browse"
+
+
+def _after_constraints(state: TurnState):
+    if "reply" in state:
+        return "save"
+    return "deadline" if "timing" in state else "edit"
+
+
+def _build_graph():
+    graph = StateGraph(TurnState, context_schema=TurnContext)
+    for name, handler in {
+        "load": _load, "options": _options, "browse": _browse, "recommend": _recommend,
+        "approval": _approval, "status": _status, "constraints": _constraints,
+        "deadline": _deadline, "edit": _edit, "basket": _basket, "save": _save,
+    }.items():
+        graph.add_node(name, handler)
+    graph.add_edge(START, "load")
+    graph.add_conditional_edges("load", _route, ["approval", "status", "recommend", "options", "browse"])
+    for source, fallback in (("options", "browse"), ("browse", "constraints"), ("edit", "basket")):
+        graph.add_conditional_edges(source, lambda state: "reply" in state, {True: "save", False: fallback})
+    graph.add_conditional_edges("constraints", _after_constraints, ["save", "deadline", "edit"])
+    for source in ("approval", "status", "recommend", "deadline", "basket"):
+        graph.add_edge(source, "save")
+    graph.add_edge("save", END)
+    # No checkpoint replay or automatic retries for mutating MCP calls.
+    return graph.compile(name="TwiggyGenie")
+
+
+GENIE_GRAPH = _build_graph()
+
+
+async def decide(uid, text, call):
+    # Keep credentials in the request-scoped MCP closure. Only node names are exposed.
+    route = []
+    result = None
+    with tracing_context(enabled=False):
+        async for update in GENIE_GRAPH.astream(
+            {"message": normalize(dialogue.clean(text))}, context=TurnContext(uid, call),
+            stream_mode="updates",
+        ):
+            for name, delta in update.items():
+                route.append(name)
+                if name == "save":
+                    result = delta["reply"]
+    if result is None:
+        raise RuntimeError("No response from the ordering graph")
+    stats = telemetry.get()
+    if stats is not None:
+        stats.update(framework="langgraph", route=route)
+    return result

@@ -39,6 +39,16 @@ class ClockTests(unittest.TestCase):
         commerce.execute(self.uid, "add_to_cart", dish_id="D0001", quantity=1)
         self.cid = commerce.execute(self.uid, "preview_order")["confirmation_id"]
 
+    def test_retire_only_matching_preview(self):
+        fresh_id = commerce.execute(self.uid, "preview_order")["confirmation_id"]
+        commerce.state(self.uid, {}, retire=self.cid)
+        self.assertTrue(commerce.execute(self.uid, "place_order", confirmation_id=fresh_id)["ok"])
+
+    def test_retired_approval_fails(self):
+        commerce.state(self.uid, {}, retire=self.cid)
+        result = commerce.execute(self.uid, "place_order", confirmation_id=self.cid)
+        self.assertEqual(result["error_code"], "INVALID_PREVIEW")
+
     def test_expiry(self):
         self.now.return_value = 1300
         self.assertFalse(commerce.execute(self.uid, "place_order", confirmation_id=self.cid)["ok"])
@@ -292,10 +302,169 @@ class Ranking(unittest.TestCase):
         )
 
 
+class ContextBenchmark(unittest.TestCase):
+    """Same black-box tests can run against either server revision."""
+
+    def setUp(self):
+        self.c = httpx.Client(base_url=BASE, headers=fresh(budget=1200, allergens=[]), timeout=60)
+        self.addCleanup(self.c.close)
+
+    def ask(self, text, preview=False):
+        r, calls = chat(self.c, text)
+        self.assertNotIn("place_order", calls)
+        if preview:
+            self.assertEqual(r["kind"], "preview")
+        else:
+            self.assertFalse(r["cart"]["items"])
+            self.assertFalse(set(calls) - {"view_cart", "search_restaurants", "get_menu"})
+        return r
+
+    def choices(self, cuisine="Chinese", limit=900):
+        return self.ask(f"show {cuisine} options under ₹{limit}")["options"]
+
+    def test_ordinal_then_allergen(self):
+        o = self.choices()[1]
+        self.assertIn(o["name"], self.ask("tell me about the second one")["message"])
+        msg = self.ask("does it contain soy?")["message"]
+        self.assertIn(o["name"], msg)
+        self.assertIn("lists soy" if "soy" in dishes[o["id"]]["allergens"] else "doesn't list soy", msg)
+
+    def test_rank_then_reference(self):
+        opts = self.choices()
+        self.ask("which is cheapest?")
+        r = self.ask("add that one", True)
+        self.assertEqual(r["cart"]["items"][0]["id"], min(opts, key=lambda o:o["total"])["id"])
+
+    def test_pair_compare(self):
+        opts = self.choices("South Indian")
+        msg = self.ask("compare 1 and 3")["message"]
+        for i in (0, 2):
+            self.assertIn(opts[i]["name"], msg)
+        self.assertNotIn(opts[1]["name"], msg)
+        self.assertEqual(self.ask("add that one")["kind"], "clarify")
+
+    def test_ordinal_quantity(self):
+        o = self.choices()[1]
+        r = self.ask("two of option 2", True)
+        self.assertEqual(r["cart"]["total"], 2 * o["total"])
+        self.assertEqual(r["cart"]["items"][0]["id"], o["id"])
+
+    def test_under_cap(self):
+        self.choices(limit=600)
+        self.ask("tell me about option 2")
+        r = self.ask("add two of that one")
+        self.assertEqual(r["kind"], "blocked")
+        self.assertIn("₹599", r["message"])
+
+    def test_more_distinct(self):
+        old = self.choices()
+        more = self.ask("give me more options excluding the previous suggestions")["options"]
+        self.assertTrue(more)
+        self.assertFalse({x["name"].split(" (")[0] for x in old} &
+                         {x["name"].split(" (")[0] for x in more})
+
+    def test_relative_price(self):
+        old = self.choices()
+        new = self.ask("show something cheaper than option 1")["options"]
+        self.assertTrue(new)
+        for o in new:
+            self.assertLess(o["total"], old[0]["total"])
+            self.assertEqual(restaurants[dishes[o["id"]]["restaurant_id"]]["cuisine"], "Chinese")
+
+    def test_last_then_pronoun(self):
+        last = self.choices()[-1]
+        self.assertIn(last["name"], self.ask("how spicy is the last one?")["message"])
+        self.assertEqual(self.ask("add it", True)["cart"]["items"][0]["id"], last["id"])
+
+    def test_hinglish_discovery(self):
+        opts = self.ask("kuch spicy dikhao lekin peanuts nahi hone chahiye")["options"]
+        self.assertTrue(opts)
+        for o in opts:
+            self.assertNotIn("peanut", dishes[o["id"]]["allergens"])
+            self.assertGreaterEqual(dishes[o["id"]]["spice_level"], 4)
+
+    def test_switch_drops_referent(self):
+        self.choices()
+        self.ask("tell me about option 2")
+        self.choices("South Indian")
+        self.assertEqual(self.ask("add that one")["kind"], "clarify")
+
+    def test_ambiguous_then_recover(self):
+        opts = self.choices()
+        self.assertEqual(self.ask("add that one")["kind"], "clarify")
+        self.assertEqual(self.ask("option 2", True)["cart"]["items"][0]["id"], opts[1]["id"])
+
+    def test_no_auto_checkout(self):
+        self.choices()
+        self.ask("which arrives first?")
+        self.assertEqual(self.ask("yes")["kind"], "clarify")
+
+
 class Features(unittest.TestCase):
     def setUp(self):
         self.c = httpx.Client(base_url=BASE, headers=fresh(budget=1200), timeout=60)
         self.addCleanup(self.c.close)
+
+    def test_alternative_keeps_servings(self):
+        with httpx.Client(base_url=BASE, headers=fresh(city="Delhi", diet="nonveg", allergens=[]), timeout=60) as c:
+            options = chat(c, "chicken biryani for two")[0]["options"]
+            chat(c, "tell me about the first one")
+            preview, calls = chat(c, "add it")
+            self.assertNotIn("place_order", calls)
+            self.assertEqual(preview["kind"], "preview")
+            self.assertEqual(preview["cart"]["items"][0]["quantity"], 2)
+            self.assertEqual(preview["cart"]["total"], options[0]["total"])
+
+    def test_compare_subset_preserves_numbers(self):
+        original = chat(self.c, "show Chinese options")[0]["options"]
+        info, calls = chat(self.c, "which ones are under ₹400?")
+        self.assertEqual(calls, ["view_cart"])
+        self.assertEqual(info["options"], original)
+        self.assertIn("2. " + original[1]["name"], info["message"])
+        self.assertNotIn(original[0]["name"], info["message"])
+        self.assertEqual(chat(self.c, "add that one")[0]["cart"]["total"], original[1]["total"])
+
+    def test_graph_routes_and_trace(self):
+        self.assertEqual(self.c.get("/health").json()["orchestration"], "langgraph")
+        for prompt, route in [
+            ("spicy under ₹300 in 30 min", ["load", "browse", "save"]),
+            ("which arrives first?", ["load", "options", "save"]),
+            ("yes", ["load", "approval", "save"]),
+            ("suggest a meal", ["load", "recommend", "save"]),
+            ("track order", ["load", "status", "save"]),
+        ]:
+            result, calls = chat(self.c, prompt)
+            self.assertNotIn("place_order", calls)
+            self.assertEqual(result["planner"]["framework"], "langgraph")
+            self.assertEqual(result["planner"]["route"], route)
+            self.assertFalse({"pending", "memory", "cid", "profile", "confirmation_id"} & result.keys())
+
+    def test_graph_rejects_mixed_approval(self):
+        chat(self.c, "show Chinese options")
+        preview, _ = chat(self.c, "option 1")
+        self.assertEqual(preview["kind"], "preview")
+        self.assertNotIn("confirmation_id", json.dumps(preview["planner"]))
+        for text in ["yes but make it two", "yes"]:
+            result, calls = chat(self.c, text)
+            self.assertEqual(result["kind"], "clarify")
+            self.assertEqual(result["planner"]["route"], ["load", "approval", "save"])
+            self.assertEqual(calls, ["view_cart"])
+            self.assertEqual(result["cart"]["items"], preview["cart"]["items"])
+
+    def test_parallel_graph_isolation(self):
+        other = self.enterContext(httpx.Client(base_url=BASE, headers=fresh(budget=1200), timeout=60))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
+            searches = [workers.submit(chat, c, query) for c, query in
+                        [(self.c, "show Chinese options"), (other, "show South Indian options")]]
+            options = [task.result()[0]["options"][0] for task in searches]
+            self.assertNotEqual(options[0]["id"], options[1]["id"])
+            picks = [workers.submit(chat, c, "option 1") for c in (self.c, other)]
+            for task, expected in zip(picks, options):
+                result, calls = task.result()
+                self.assertEqual(result["kind"], "preview")
+                self.assertEqual(result["cart"]["items"][0]["id"], expected["id"])
+                self.assertEqual(calls.count("add_to_cart"), 1)
+                self.assertNotIn("place_order", calls)
 
     def test_resolve_cuisine_keeps_limits(self):
         r, _ = chat(self.c, "show Chinese or South Indian options under ₹300 within 45 min without dairy and gluten")
@@ -1091,6 +1260,68 @@ class Conversation(unittest.TestCase):
         self.assertNotIn("place_order", tools)
         self.assertNotEqual(row["kind"], "error")
         return row
+
+    def test_clarified_quantity_keeps_edit_limit(self):
+        before = self.ask("order 1 dosa and 1 idli under 1200")
+        self.assertEqual(self.ask("make it two under ₹900")["kind"], "clarify")
+        blocked = self.ask("idli")
+        self.assertEqual(blocked["kind"], "blocked")
+        self.assertEqual(blocked["cart"], before["cart"])
+
+    def test_correction_with_budget(self):
+        before = self.ask("order dosa")
+        blocked = self.ask("make it two under ₹400")
+        self.assertEqual(blocked["kind"], "blocked")
+        self.assertEqual(blocked["cart"], before["cart"])
+        self.assertEqual(self.ask("yes")["kind"], "clarify")
+        r = self.ask("actually, make it two within ₹1000")
+        self.assertEqual(r["cart"]["items"][0]["quantity"], 2)
+        self.assertEqual(r["cart"]["limits"]["max_total"], 1000)
+        self.assertEqual(self.ask("make it three")["kind"], "blocked")
+
+    def test_positional_removal(self):
+        r = self.ask("order 1 dosa and 2 idlis under 1200")
+        self.assertEqual(self.ask("remove the third item")["cart"], r["cart"])
+        kept = self.ask("remove the second item")
+        self.assertEqual(kept["cart"]["items"], r["cart"]["items"][:1])
+        self.assertEqual(kept["kind"], "preview")
+
+    def test_qualified_option(self):
+        self.ask("show Chinese options")
+        r = self.ask("add option 2 but no soy")
+        self.assertEqual(r["kind"], "blocked")
+        self.assertIn("soy", r["message"])
+        self.assertFalse(r["cart"]["items"])
+        self.assertFalse(self.ask("option 2")["cart"]["items"])
+
+    def test_clarification_keeps_budget_and_allergens(self):
+        with httpx.Client(base_url=BASE, headers=fresh(allergens=[]), timeout=30) as c:
+            for follow in ["show Chinese options", "order dosa", "suggest a meal", "order dosa and idli"]:
+                chat(c, "clear basket")
+                chat(c, "something within ₹360 without peanuts")
+                r, calls = chat(c, follow)
+                self.assertNotIn("place_order", calls)
+                self.assertNotEqual(r["kind"], "error")
+                if follow == "order dosa and idli":
+                    self.assertEqual(r["kind"], "blocked")
+                    continue
+                if follow != "order dosa":
+                    self.assertTrue(r.get("options"))
+                    self.assertTrue(all(o["total"] <= 360 for o in r["options"]))
+                    r, _ = chat(c, "option 1")
+                self.assertEqual(r["kind"], "preview")
+                self.assertEqual(r["cart"]["limits"]["max_total"], 360)
+                self.assertIn("peanut", r["cart"]["limits"]["exclude_allergens"])
+
+    def test_cheaper_and_milder(self):
+        before = self.ask("order dosa from Chaat Hub 1")["cart"]
+        r = self.ask("cheaper and less spicy")
+        if r["kind"] == "blocked":
+            self.assertEqual(before, r["cart"])
+        else:
+            self.assertEqual(r["kind"], "preview")
+            self.assertLess(r["cart"]["total"], before["total"])
+            self.assertLess(r["cart"]["items"][0]["spice_level"], before["items"][0]["spice_level"])
 
     def test_repro(self):
         for s in [

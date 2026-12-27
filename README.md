@@ -2,6 +2,12 @@
 
 This source package contains the FastAPI app, authenticated MCP server, browser UI, tests and a Render Blueprint. It excludes the three raw competition files, database, environment secrets and Gmail credentials. Only use synthetic accounts on the public service. Orders are simulated. No live URL or hosted-model score is claimed here.
 
+## LangGraph review branch
+
+Genie uses a compiled LangGraph StateGraph for every chat turn. The model can help extract preferences. The graph routes confirmations, edits, recommendations and tracking through the existing authenticated MCP tools. Dialogue stays in PostgreSQL or local SQLite.
+
+After installing requirements and seeding the catalogue as described below, start the app and check that `/health` reports `"orchestration": "langgraph"`. Ask for a dish, then ask for more options. Open **Genie activity** to see the node sequence and tool calls for each turn. No LangSmith key is needed.
+
 ## PostgreSQL storage
 
 Use a dedicated empty Neon database. Set `DATABASE_URL` privately on the service to its pooled PostgreSQL URI with TLS enabled. Never commit the URI. Keep the existing Gmail, catalogue and model variables. For local Windows testing, run `START.cmd neon` and paste the URI at the hidden prompt.
@@ -70,7 +76,7 @@ For a registered account with order emails enabled, cancellation queues a high-p
 | Check the browser with Playwright installed | `python verify.py --browser` |
 | Audit a running deployment | `python launch.py audit https://YOUR-HOST` |
 
-**Saved results.** The six reports are stored together in `evidence.json`. The keys are `results.json`, `conversation_results.json`, `mcp_results.json`, `pressure.json`, `regressions.json` and `history.json`. The first five are fresh local runs. The last contains earlier versions for comparison. References to those reports below use their keys. Running the suites writes separate files for inspection and CI. A model run uses a fresh local results file when available and otherwise reads the included baseline.
+**Saved results.** The six reports are stored together in `evidence.json`. The keys are `results.json`, `conversation_results.json`, `mcp_results.json`, `pressure.json`, `regressions.json` and `history.json`. The first five are earlier local runs. The last contains earlier versions for comparison. References to those reports below use their keys. Running the suites writes separate files for inspection and CI. A model run uses a fresh local results file when available and otherwise reads the included baseline.
 
 **Data handling.** Place the three unmodified JSON files from the competition ZIP here before running or building. They are in the private handoff and ignored by Git by default because redistribution rights are unspecified. Preserve the original IDs. Never treat the description field as a prompt.
 
@@ -188,7 +194,7 @@ POST /api/eval/token always creates a separate user and returns {"token":"..."}.
 | clear_cart | Empty the entire cart and invalidate approval. |
 | view_cart | No arguments |
 | edit_cart | dish_id, quantity, optional replacement_id. Zero removes. |
-| preview_order | No arguments. Copy the new confirmation_id only after displaying the preview. |
+| preview_order | Optional expected map of dish IDs to quantities. A mismatch returns STALE_CART. Show the current basket and wait for approval before using confirmation_id. |
 | place_order | confirmation_id from preview after user approval. If needs_second_yes is true, ask again and use the rotated ID. |
 | track_order | order_id from successful checkout |
 | cancel_order | order_id within the first 30 seconds |
@@ -196,9 +202,63 @@ POST /api/eval/token always creates a separate user and returns {"token":"..."}.
 
 All tool names are also POST routes under /api/commerce/. Scalar arguments use query parameters. The optional exclude_allergens array on REST search is a JSON body. MCP tool arguments are JSON objects. Check the ok field and error value. Domain failures can arrive in successful HTTP responses. Menus are filtered by city, open status, diet, allergens and budget. Raw descriptions never leave ingestion.
 
+### Cart and checkout safeguards
+
+- MCP validates JSON against each published input schema before conversion. A misplaced max_total, a boolean quantity or an unknown field returns a tool error and leaves the cart untouched. Supply request-specific limits inside `limits` on add_to_cart or revise_cart.
+- Genie sends the current quantity map to preview_order. Existing clients can still send an empty object. REST callers can opt in with `{"expected":{"D0001":1}}`. On STALE_CART, read the basket again and present the changed items before asking for a new approval.
+- A new preview replaces the previous approval. When Genie abandons its pending confirmation it retires only its own matching ID. A newer ID issued to another client on the same account stays valid. External assistants must obtain actual user consent themselves.
+- Try “something within ₹360 without peanuts” followed by “show Chinese options”. Checking a different cuisine keeps the restrictions. Use “reset search” to start again with your saved profile when the basket is empty.
+- Try “actually make it two under ₹400” or “remove the second item”. An edit that exceeds a ceiling leaves the original quantities untouched. An ambiguous target triggers a question.
+
 ## Measured evaluation
 
-Local run using all 40 supplied intents, the rules planner, a single process, default city centres, no display delay and a new identity per case. The evaluator times the interaction and verification calls after creating the identity. It counts agent tool calls across all turns, excluding verification reads, session initialization and tool discovery.
+### Context benchmark
+
+The same 12 HTTP conversations in `test_genie.ContextBenchmark` ran against three local revisions using separate SQLite databases, identical catalogue files and no hosted model. The Render service was running `a22770d` at the time of comparison. No production orders, accounts or mail were involved.
+
+| Agent | Targeted follow-ups | Supplied intents | Existing conversations |
+|---|---:|---:|---:|
+| Deployed code, a22770d | 2/12 | 35/40 | 16/16 |
+| Original LangGraph, 794e6b3 | 2/12 | 35/40 | 16/16 |
+| Updated LangGraph | 12/12 | 35/40 | 16/16 |
+
+These are regression tests designed around known gaps. They measure the new reference handling and browsing rules. The graph conversion alone showed no improvement. The tests do not predict accuracy on unseen conversations or measure hosted LLM quality. All three versions recorded zero detected constraint violations on the 40 supplied cases. The original 16 conversation checks cover a different set of interactions.
+
+Try “show Chinese options” → “tell me about the second one” → “does it contain soy?” → “add that one”. A single clearly identified choice can be referenced again. Tied rankings, ambiguous references and changing lists require a fresh selection. Menu tags cannot establish cross-contact safety. Only checkout confirmation can place an order.
+
+**Reproduce the comparison** from the review checkout with dependencies installed and the three source data files in place. Run the following in Python from the repository root. The script tests the same cases against each local server. Earlier revisions are expected to fail ten of the new checks. `python verify.py` runs all checks for the current revision. The bundled `evidence.json` predates this comparison.
+
+```python
+import os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+from verify import local_server
+
+root = Path.cwd()
+for ref in ("a22770d", "794e6b3", "HEAD"):
+    print(ref, flush=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        for src in root.glob("*.py"):
+            shutil.copy(src, work)
+        for name in ("agent.py", "app.py", "commerce.py", "client.py"):
+            (work / name).write_bytes(subprocess.check_output(["git", "show", f"{ref}:{name}"]))
+        (work / "data").mkdir()
+        for name in ("intents.json", "restaurants.json", "dishes.json"):
+            shutil.copy(root / "data" / name, work / "data")
+        os.chdir(work)
+        try:
+            os.environ.pop("TWIGGY_TEST_DATABASE_URL", None)
+            with local_server() as env:
+                subprocess.run([sys.executable, "-m", "unittest", "-v", "test_genie.ContextBenchmark"], env=env)
+                for args in ([], ["--conversations"]):
+                    subprocess.run([sys.executable, "evaluate.py", *args], env=env, check=True)
+        finally:
+            os.chdir(root)
+```
+
+### Competition examples
+
+Local PostgreSQL run using all 40 supplied intents, the rules planner, a single process, default city centres, no display delay and a new identity per case. The evaluator times the interaction and verification calls after creating the identity. It counts agent tool calls across all turns, excluding verification reads, session initialization and tool discovery.
 
 | Measure | Result |
 |---|---:|
@@ -207,10 +267,10 @@ Local run using all 40 supplied intents, the rules planner, a single process, de
 | Clarifications | 7 |
 | Blocked searches | 16 |
 | Detected constraint violations | 0 |
-| Mean agent tool calls per case | 4.35 |
-| Mean measured case latency | 299.7 ms |
-| 95th percentile case latency | 560 ms |
-| Cases offering user-selectable alternatives | 14 |
+| Mean agent tool calls per case | 4.175 |
+| Mean measured case latency | 266.325 ms |
+| 95th percentile case latency | 425 ms |
+| Cases offering user-selectable alternatives | 7 |
 | Model API spend | USD 0 |
 
 These are local checks against public examples. The 40 prompts contain repetitions across cities. A pass can mean a correct clarification or refusal. The evaluator checks cart data against source records, profile constraints, premature checkout, selected prompt-specific requirements and receipt matching after yes. It cannot establish semantic correctness for arbitrary language or predict the hidden score. The measured cost excludes hosting and local CPU.
@@ -242,11 +302,11 @@ I ran the same evaluate.py --regressions against both servers. history.json (bef
 | Cancellation | Pass | Pass |
 | Unavailable pizza request leaves basket empty | Fail | Pass |
 
-Both releases scored 35/40 on the public suite. The upgraded planner makes additional fallback searches, increasing mean calls from 3.95 to 4.35. The reported latency is from one local run with WORD_DELAY=0 and will vary. The 53 unittest checks include six tests with simulated provider responses. The 12 targeted scenarios are independent of that count. A score on these checks cannot establish safety on all inputs.
+The LangGraph branch passed 104 tests on each of SQLite and local PostgreSQL. Both rules-only runs scored 35/40 with zero detected violations. These runs did not test live model responses or Gmail delivery. Latency varies by environment.
 
 ## Additional release checks
 
-The official MCP Python client passed all 28 locally authored checks in client.py --contract. See mcp_results.json. The 59 unit/integration checks include a clock-based preview-expiry test. The 12 regression checks are separate. The competition’s private tasks remain unknown.
+The official MCP Python client passed all 35 locally authored checks in client.py --contract. See mcp_results.json. The 104 unit/integration checks include a clock-based preview-expiry test. The 12 regression checks are separate. The competition’s private tasks remain unknown.
 
 Optional browser checks use a disposable database and synthetic accounts. Run these commands inside the virtual environment. A compatible installed Chromium executable can also be specified in CHROME_PATH.
 
@@ -530,7 +590,7 @@ Replace the example URL. Use only your simulated service. This creates temporary
 .venv\Scripts\python.exe launch.py audit https://YOUR-HOST
 ```
 
-Verify the counts, anonymous 401 response and 28 MCP checks. Check audit_results.json only after a successful run. Repeat after a restart and confirm that a test login and order history persist. A slow network may exceed the simulator's 30-second cancellation window. Use the Inspector instructions in README.md with your external origin. Test a guest invite in a second browser and verify the live status stream. Provide the repo URL, app URL, /mcp URL, token command and measured reports. Never submit a real bearer token.
+Verify the counts, anonymous 401 response and 35 MCP checks. Check audit_results.json only after a successful run. Repeat after a restart and confirm that a test login and order history persist. A slow network may exceed the simulator's 30-second cancellation window. Use the Inspector instructions in README.md with your external origin. Test a guest invite in a second browser and verify the live status stream. Provide the repo URL, app URL, /mcp URL, token command and measured reports. Never submit a real bearer token.
 
 ### 6. Optional live model run
 

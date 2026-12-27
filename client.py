@@ -108,6 +108,15 @@ async def contract():
             "Invalid range explained",
             (await a("search_restaurants", min_spice=4, max_spice=2))["error_code"] == "INVALID_RANGE",
         )
+        check("Closed input schemas", all(t.inputSchema.get("additionalProperties") is False for t in tools.values()))
+        for label, args in [
+            ("Reject misplaced budget", {"max_total": 10}),
+            ("Reject boolean quantity", {"quantity": True}),
+            ("Reject unknown nested limit", {"limits": {"unknown_budget": 10}}),
+            ("Reject typo in allergen field", {"exclude_allergen": ["peanut"]}),
+        ]:
+            bad = await session.call_tool("add_to_cart", {"dish_id": "D0001", **args})
+            check(label, bad.isError and not (await a("view_cart"))["items"])
         invalid = await session.call_tool("add_to_cart", {"dish_id": "D0001", "quantity": 0})
         check("Reject invalid schema", invalid.isError)
         check(
@@ -145,7 +154,12 @@ async def contract():
             == "BUDGET",
         )
         check("No partial writes", (await a("view_cart"))["total"] == 686)
-        old = (await a("preview_order"))["confirmation_id"]
+        old = (await a("preview_order", expected=basket))["confirmation_id"]
+        check("Stale preview rejected", (await a("preview_order", expected={}))["error_code"] == "STALE_CART")
+        newer = (await a("preview_order", expected=basket))["confirmation_id"]
+        check("Latest preview supersedes old ID", old != newer and
+              (await a("place_order", confirmation_id=old))["error_code"] == "INVALID_PREVIEW")
+        old = newer
         await a("revise_cart", expected=basket, desired={"D0001": 1})
         check(
             "Revision revokes approval",
