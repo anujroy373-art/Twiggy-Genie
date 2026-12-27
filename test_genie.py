@@ -28,6 +28,21 @@ def isolated_sqlite(test):
 
 
 
+class ContextFollowupTests(unittest.TestCase):
+    def test_quantity_paraphrases(self):
+        for phrase in ("could you set the quantity to two", "change serving count to 2"):
+            self.assertEqual(conversation.quantity_request(conversation.normalize(phrase)),
+                             ("set", 2, ""))
+
+    def test_milder_and_repeat(self):
+        self.assertEqual(conversation.normalize("can you make it less spicy"), "less spicy")
+        self.assertEqual(conversation.normalize("give me one more of the same"), "one more")
+
+    def test_qualified_approval_unchanged(self):
+        phrase = "yes but change the quantity to two"
+        self.assertEqual(conversation.normalize(phrase), phrase)
+
+
 class GuardrailNormalizationTests(unittest.TestCase):
     def test_catalogue_aliases_cannot_bypass_profile(self):
         dish = dict(commerce.D["D0001"], allergens=["groundnuts"])
