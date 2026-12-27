@@ -27,6 +27,26 @@ def isolated_sqlite(test):
         commerce.initialize(c)
 
 
+
+class GuardrailNormalizationTests(unittest.TestCase):
+    def test_catalogue_aliases_cannot_bypass_profile(self):
+        dish = dict(commerce.D["D0001"], allergens=["groundnuts"])
+        profile = dict(city=commerce.R[dish["restaurant_id"]]["city"],
+                       diet="nonveg", allergens=["peanut"])
+        with patch.dict(commerce.R[dish["restaurant_id"]], is_open=True):
+            with self.assertRaisesRegex(commerce.Rule, "Allergen conflict"):
+                commerce.safe(profile, dish)
+
+    def test_catalogue_aliases_cannot_bypass_cart_limits(self):
+        dish = dict(commerce.D["D0001"], allergens=["milk"])
+        profile = dict(city=commerce.R[dish["restaurant_id"]]["city"],
+                       diet="nonveg", allergens=[], budget=100000)
+        with patch.dict(commerce.R[dish["restaurant_id"]], is_open=True):
+            with patch.dict(commerce.D, {"D0001": dish}):
+                with self.assertRaisesRegex(commerce.Rule, "Cart allergen conflict"):
+                    commerce.summary(profile, {"D0001": 1}, {"exclude_allergens": ["dairy"]})
+
+
 class ClockTests(unittest.TestCase):
     def setUp(self):
         isolated_sqlite(self)
