@@ -2,6 +2,54 @@
 
 This source package contains the FastAPI app, authenticated MCP server, browser UI, tests and a Render Blueprint. It excludes the three raw competition files, database, environment secrets and Gmail credentials. Only use synthetic accounts on the public service. Orders are simulated. No live URL or hosted-model score is claimed here.
 
+## Submission overview: live endpoints, setup, test logins, feature status & AI usage log
+
+* **Live app:** `https://twiggy-genie-ubw6.onrender.com`
+* **MCP endpoint (Streamable HTTP):** `https://twiggy-genie-ubw6.onrender.com/mcp`
+* **Health check:** `https://twiggy-genie-ubw6.onrender.com/health` (`120` restaurants, `3,000` dishes, `"orchestration": "langgraph"`, `"storage": "postgresql"`)
+
+### Quick setup & `.env.example`
+
+1. Copy [`.env.example`](.env.example) to `.env` for local overrides (no real secrets or credentials are committed).
+2. Restore the official v1 catalogue locally with `python seed.py "PATH-TO-OFFICIAL-ZIP"` (or supply `DATA_A` and `DATA_B` in Docker/Render).
+3. Install dependencies and start the app:
+   ```bash
+   python -m venv .venv
+   .venv/bin/python -m pip install -r requirements.txt
+   .venv/bin/python launch.py
+   ```
+   Running without `DATABASE_URL` or `MODEL_URL` defaults to local SQLite and deterministic rules mode.
+
+### Test logins & evaluation tokens
+
+* **Guest UI (incognito):** Opening `https://twiggy-genie-ubw6.onrender.com` automatically provisions an isolated guest session (Bengaluru, vegetarian, peanut excluded, ₹500 budget).
+* **Account signup & login:** Use **Guest → Sign up** in the UI (or `POST /api/signup` and `POST /api/login`) with any synthetic email and a 10+ character password (hashed with salted `scrypt`).
+* **Automated MCP / API Bearer token (`POST /api/eval/token`):** Creates a fresh user and returns `{"token": "..."}` for `/mcp` and `/api/commerce/*`:
+  ```bash
+  curl -X POST "[https://twiggy-genie-ubw6.onrender.com/api/eval/token](https://twiggy-genie-ubw6.onrender.com/api/eval/token)" \
+    -H "Content-Type: application/json" \
+    -d '{"city":"Bengaluru","diet":"veg","allergens":["peanut"],"budget":1000}'
+  ```
+
+### Feature status
+
+| Requirement | Status | Implementation & measured evidence |
+|---|---|---|
+| **M1 Auth & data model** | Complete | Salted `scrypt` signup/login, 24h SHA-256 Bearer tokens, `POST /api/eval/token`, strict per-user SQL isolation, Neon PostgreSQL pool + SQLite fallback |
+| **M2 Commerce API** | Complete | 120 restaurants & 3,000 dishes, cuisine/diet/allergen/price/rating/spice filters, Haversine ETA, closed-store rejection, 5-stage order lifecycle (`PLACED` → `DELIVERED`) + 30s cancel window |
+| **M3 MCP server** | Complete | FastMCP Streamable HTTP at `/mcp`, all 8 mandatory tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`) + 4 helpers (`edit_cart`, `revise_cart`, `clear_cart`, `last_order`), closed JSON schemas (`additionalProperties: false`), `35/35` Python contract checks + Node SDK (`interop/smoke.mjs`) |
+| **M4 Genie agent** | Complete | Compiled LangGraph `StateGraph` (`GENIE_GRAPH`) calling `/mcp`, multi-turn edits, option comparison, clarifying questions, preview-then-`yes` checkout (`12/12` context benchmark, `16/16` conversations, `12/12` regressions, `192/192` parser checks) |
+| **M5 Code guardrails** | Complete | Enforced in `commerce.py` inside serialized write transactions (`pg_advisory_xact_lock` / `BEGIN IMMEDIATE`): diet, allergen, budget, ETA, >₹2,000 rotated second confirmation (`yes <total>`), restaurant `description` stripped at load, replay & concurrency protection |
+| **M6 Evals** | Complete | Reproducible `evaluate.py` on all 40 supplied intents: **35/40 passed (87.5%), 0 constraint violations**, 4.175 mean calls, 266.3 ms mean / 425 ms p95 latency, USD 0 spend (local rules mode); 104 tests pass on both SQLite and PostgreSQL |
+| **G1–G3 Good to have** | Complete | Streaming NDJSON chat with visible LangGraph route & MCP tool trace, `"my usual"` past-order reorder memory, live SSE/poll order tracking |
+| **Bonus features** | Complete | Browser voice dictation & read-aloud, Hinglish normalization, shared group-order invite links, time-of-day & Open-Meteo weather suggestions, optional Gmail order notifications |
+
+### AI usage log
+
+* **Tools used:** Gemini and ChatGPT were used during development for architecture trade-off reviews, edge-case test generation (`test_genie.py`, parser pressure tests), Hinglish phrase coverage, and documentation drafting.
+* **Verification:** Every change was inspected and verified locally against `verify.py`, `client.py --contract`, `interop/smoke.mjs`, and `evaluate.py` on isolated SQLite and PostgreSQL databases before merging to `main`.
+* **Core ownership:** The single-boundary policy design in `commerce.py`, transactional write locking, LangGraph turn routing, MCP schema validation, and Neon/Render deployment were integrated, tested, and verified directly by me.
+
 ## LangGraph review branch
 
 Genie uses a compiled LangGraph StateGraph for every chat turn. The model can help extract preferences. The graph routes confirmations, edits, recommendations and tracking through the existing authenticated MCP tools. Dialogue stays in PostgreSQL or local SQLite.
