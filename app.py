@@ -11,9 +11,10 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Body, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from jsonschema import Draft202012Validator
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
@@ -25,7 +26,32 @@ from agent import turn
 
 origin = (os.getenv("PUBLIC_ORIGIN") or os.getenv("RENDER_EXTERNAL_URL") or "http://127.0.0.1:8000").rstrip("/")
 origins = [origin, "http://localhost:*", "http://127.0.0.1:*"]
-mcp = FastMCP(
+
+
+class CommerceMCP(FastMCP):
+    """Check the advertised JSON schema before SDK argument coercion."""
+
+    async def list_tools(self):
+        tools = await super().list_tools()
+        for tool in tools:
+            tool.inputSchema["additionalProperties"] = False
+        return tools
+
+    async def call_tool(self, name, arguments):
+        if not hasattr(self, "_schemas"):
+            self._schemas = {t.name: Draft202012Validator(t.inputSchema) for t in await self.list_tools()}
+        schema = self._schemas.get(name)
+        if schema is None:
+            raise ValueError("Unknown commerce tool. Request tools/list.")
+        error = next(schema.iter_errors(arguments), None)
+        if error:
+            # Never echo user-supplied values, tokens or entire inputs into the model trace.
+            field = next(iter(error.path), "arguments")
+            raise ValueError(f"Invalid {field} for {name} ({error.validator}). Check tools/list and retry.")
+        return await super().call_tool(name, arguments)
+
+
+mcp = CommerceMCP(
     "Twiggy Genie",
     instructions="Read view_cart before edits. Pass stricter dietary, total and time limits with cart changes. Show the exact preview, then wait for the customer’s explicit yes. A high-value receipt requires a new approval. Never retry a write blindly.",
     stateless_http=True,
@@ -482,14 +508,14 @@ def view_cart() -> Result:
 
 
 @tool
-def preview_order() -> Result:
-    """Show all lines and price. Ask for explicit approval before calling place_order."""
-    return invoke("preview_order", {})
+def preview_order(expected: Annotated[Quantities | None, Body(embed=True)] = None) -> Result:
+    """Preview before checkout. Pass the latest dish ID to quantity map as expected to reject concurrent edits. Show every item, ETA and total. Wait for explicit approval within five minutes."""
+    return invoke("preview_order", {"expected": expected})
 
 
 @tool
 def place_order(confirmation_id: str) -> Result:
-    """Only after a new explicit yes. If needs_second_yes, stop and ask again before using the new ID."""
+    """Use only the latest unexpired confirmation_id after explicit consent. Above INR 2000, needs_second_yes returns a new ID. Stop and ask again for the exact amount. Never automatically retry."""
     return invoke("place_order", locals())
 
 

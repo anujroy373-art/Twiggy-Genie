@@ -252,9 +252,14 @@ def identify(header):
         return row[0] if row else None
 
 
-def state(uid, dialog=None):
+def state(uid, dialog=None, *, retire=None):
     with db(dialog is not None) as c:
         if dialog is not None:
+            if retire:
+                # Never retire a newer preview created by a different client.
+                current = c.execute("SELECT preview FROM users WHERE id=?", (uid,)).fetchone()[0]
+                if current and json.loads(current)["confirmation_id"] == retire:
+                    c.execute("UPDATE users SET preview=NULL WHERE id=?", (uid,))
             c.execute("UPDATE users SET dialog=? WHERE id=?", (json.dumps(dialog), uid))
         return tuple(json.loads(x) for x in c.execute("SELECT profile,dialog FROM users WHERE id=?", (uid,)).fetchone())
 
@@ -468,6 +473,8 @@ def run(c, u, op, a):
         require(cart, "Empty cart")
         info = summary(p, cart, limits)
         if op == "preview_order":
+            if a.get("expected") is not None:
+                require(a["expected"] == cart, "Basket changed. Refresh and try again.")
             info.update(
                 confirmation_id=key(),
                 expires_at=time.time() + 300,

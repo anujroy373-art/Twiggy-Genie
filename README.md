@@ -194,13 +194,21 @@ POST /api/eval/token always creates a separate user and returns {"token":"..."}.
 | clear_cart | Empty the entire cart and invalidate approval. |
 | view_cart | No arguments |
 | edit_cart | dish_id, quantity, optional replacement_id. Zero removes. |
-| preview_order | No arguments. Copy the new confirmation_id only after displaying the preview. |
+| preview_order | Optional expected map of dish IDs to quantities. A mismatch returns STALE_CART. Show the current basket and wait for approval before using confirmation_id. |
 | place_order | confirmation_id from preview after user approval. If needs_second_yes is true, ask again and use the rotated ID. |
 | track_order | order_id from successful checkout |
 | cancel_order | order_id within the first 30 seconds |
 | last_order | No arguments. Returns the latest non-cancelled receipt. |
 
 All tool names are also POST routes under /api/commerce/. Scalar arguments use query parameters. The optional exclude_allergens array on REST search is a JSON body. MCP tool arguments are JSON objects. Check the ok field and error value. Domain failures can arrive in successful HTTP responses. Menus are filtered by city, open status, diet, allergens and budget. Raw descriptions never leave ingestion.
+
+### Cart and checkout safeguards
+
+- MCP validates JSON against each published input schema before conversion. A misplaced max_total, a boolean quantity or an unknown field returns a tool error and leaves the cart untouched. Supply request-specific limits inside `limits` on add_to_cart or revise_cart.
+- Genie sends the current quantity map to preview_order. Existing clients can still send an empty object. REST callers can opt in with `{"expected":{"D0001":1}}`. On STALE_CART, read the basket again and present the changed items before asking for a new approval.
+- A new preview replaces the previous approval. When Genie abandons its pending confirmation it retires only its own matching ID. A newer ID issued to another client on the same account stays valid. External assistants must obtain actual user consent themselves.
+- Try “something within ₹360 without peanuts” followed by “show Chinese options”. Checking a different cuisine keeps the restrictions. Use “reset search” to start again with your saved profile when the basket is empty.
+- Try “actually make it two under ₹400” or “remove the second item”. An edit that exceeds a ceiling leaves the original quantities untouched. An ambiguous target triggers a question.
 
 ## Measured evaluation
 
@@ -232,7 +240,7 @@ for ref in ("a22770d", "794e6b3", "HEAD"):
         work = Path(tmp)
         for src in root.glob("*.py"):
             shutil.copy(src, work)
-        for name in ("agent.py", "app.py"):
+        for name in ("agent.py", "app.py", "commerce.py", "client.py"):
             (work / name).write_bytes(subprocess.check_output(["git", "show", f"{ref}:{name}"]))
         (work / "data").mkdir()
         for name in ("intents.json", "restaurants.json", "dishes.json"):
@@ -260,8 +268,8 @@ Local PostgreSQL run using all 40 supplied intents, the rules planner, a single 
 | Blocked searches | 16 |
 | Detected constraint violations | 0 |
 | Mean agent tool calls per case | 4.175 |
-| Mean measured case latency | 295.475 ms |
-| 95th percentile case latency | 501 ms |
+| Mean measured case latency | 266.325 ms |
+| 95th percentile case latency | 425 ms |
 | Cases offering user-selectable alternatives | 7 |
 | Model API spend | USD 0 |
 
@@ -294,11 +302,11 @@ I ran the same evaluate.py --regressions against both servers. history.json (bef
 | Cancellation | Pass | Pass |
 | Unavailable pizza request leaves basket empty | Fail | Pass |
 
-The LangGraph branch passed 96 tests on each of SQLite and local PostgreSQL. Both rules-only runs scored 35/40 with zero detected violations. These runs did not test live model responses or Gmail delivery. Latency varies by environment.
+The LangGraph branch passed 104 tests on each of SQLite and local PostgreSQL. Both rules-only runs scored 35/40 with zero detected violations. These runs did not test live model responses or Gmail delivery. Latency varies by environment.
 
 ## Additional release checks
 
-The official MCP Python client passed all 28 locally authored checks in client.py --contract. See mcp_results.json. The 96 unit/integration checks include a clock-based preview-expiry test. The 12 regression checks are separate. The competition’s private tasks remain unknown.
+The official MCP Python client passed all 35 locally authored checks in client.py --contract. See mcp_results.json. The 104 unit/integration checks include a clock-based preview-expiry test. The 12 regression checks are separate. The competition’s private tasks remain unknown.
 
 Optional browser checks use a disposable database and synthetic accounts. Run these commands inside the virtual environment. A compatible installed Chromium executable can also be specified in CHROME_PATH.
 
@@ -582,7 +590,7 @@ Replace the example URL. Use only your simulated service. This creates temporary
 .venv\Scripts\python.exe launch.py audit https://YOUR-HOST
 ```
 
-Verify the counts, anonymous 401 response and 28 MCP checks. Check audit_results.json only after a successful run. Repeat after a restart and confirm that a test login and order history persist. A slow network may exceed the simulator's 30-second cancellation window. Use the Inspector instructions in README.md with your external origin. Test a guest invite in a second browser and verify the live status stream. Provide the repo URL, app URL, /mcp URL, token command and measured reports. Never submit a real bearer token.
+Verify the counts, anonymous 401 response and 35 MCP checks. Check audit_results.json only after a successful run. Repeat after a restart and confirm that a test login and order history persist. A slow network may exceed the simulator's 30-second cancellation window. Use the Inspector instructions in README.md with your external origin. Test a guest invite in a second browser and verify the live status stream. Provide the repo URL, app URL, /mcp URL, token command and measured reports. Never submit a real bearer token.
 
 ### 6. Optional live model run
 
