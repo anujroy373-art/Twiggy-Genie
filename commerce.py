@@ -46,7 +46,7 @@ def norm(s):
         "groundnut": "peanut",
         "soya": "soy",
         "wheat": "gluten",
-    }.get(s, s.removesuffix("s"))
+    }.get(s, {"groundnuts": "peanut"}.get(s, s.removesuffix("s")))
 
 
 def allergens(values):
