@@ -1150,6 +1150,8 @@ async def _edit(state: TurnState, runtime: Runtime[TurnContext]):
                 value["error"] + ". Check the current basket before retrying.",
             )
         cart = value
+        if not cart["items"]:
+            return answer("cleared", "Your basket is empty. Nothing was ordered.")
         prev = await call("preview_order", expected=dialogue.quantities(cart["items"]))
         if not prev["ok"] or prev["items"] != cart["items"]:
             cart = await call("view_cart")
@@ -1541,10 +1543,10 @@ async def _basket(state: TurnState, runtime: Runtime[TurnContext]):
         if cheaper:
             args["max_price"] = min(args["max_price"], old["price"] - 1)
         result = await call("search_restaurants", **args)
-        choices = [(d, r) for r in result["restaurants"] or [] for d in r["dishes"]]
+        if not result["ok"]:
+            return answer("blocked", result["error"])
+        choices = [(d, r) for r in result.get("restaurants") or [] for d in r["dishes"]]
         if not choices:
-            if not result["ok"]:
-                return answer("blocked", result["error"])
             reason = dialogue.explain_miss(p, args, q)
             meat = re.search(r"\b(chicken|mutton|prawn|fish|crab)\b", args.get("query", ""), re.I)
             if meat and p["diet"] in ("veg", "jain", "eggetarian"):
@@ -1616,7 +1618,7 @@ async def _basket(state: TurnState, runtime: Runtime[TurnContext]):
             desired[d["id"]] = desired.get(d["id"], 0) + q
             if desired[d["id"]] > 99:
                 return answer("blocked", "Too many servings. Nothing changed.")
-            cart = await dialogue.commit(call, cart, desired)
+            cart = await dialogue.commit(call, cart, desired, limits_for(filters))
         else:
             cart = await call("add_to_cart", dish_id=d["id"], quantity=q, limits=limits_for(filters))
     if not cart["ok"]:

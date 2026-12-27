@@ -27,6 +27,41 @@ def isolated_sqlite(test):
         commerce.initialize(c)
 
 
+
+class ContextFollowupTests(unittest.TestCase):
+    def test_quantity_paraphrases(self):
+        for phrase in ("could you set the quantity to two", "change serving count to 2"):
+            self.assertEqual(conversation.quantity_request(conversation.normalize(phrase)),
+                             ("set", 2, ""))
+
+    def test_milder_and_repeat(self):
+        self.assertEqual(conversation.normalize("can you make it less spicy"), "less spicy")
+        self.assertEqual(conversation.normalize("give me one more of the same"), "one more")
+
+    def test_qualified_approval_unchanged(self):
+        phrase = "yes but change the quantity to two"
+        self.assertEqual(conversation.normalize(phrase), phrase)
+
+
+class GuardrailNormalizationTests(unittest.TestCase):
+    def test_catalogue_aliases_cannot_bypass_profile(self):
+        dish = dict(commerce.D["D0001"], allergens=["groundnuts"])
+        profile = dict(city=commerce.R[dish["restaurant_id"]]["city"],
+                       diet="nonveg", allergens=["peanut"])
+        with patch.dict(commerce.R[dish["restaurant_id"]], is_open=True):
+            with self.assertRaisesRegex(commerce.Rule, "Allergen conflict"):
+                commerce.safe(profile, dish)
+
+    def test_catalogue_aliases_cannot_bypass_cart_limits(self):
+        dish = dict(commerce.D["D0001"], allergens=["milk"])
+        profile = dict(city=commerce.R[dish["restaurant_id"]]["city"],
+                       diet="nonveg", allergens=[], budget=100000)
+        with patch.dict(commerce.R[dish["restaurant_id"]], is_open=True):
+            with patch.dict(commerce.D, {"D0001": dish}):
+                with self.assertRaisesRegex(commerce.Rule, "Cart allergen conflict"):
+                    commerce.summary(profile, {"D0001": 1}, {"exclude_allergens": ["dairy"]})
+
+
 class ClockTests(unittest.TestCase):
     def setUp(self):
         isolated_sqlite(self)

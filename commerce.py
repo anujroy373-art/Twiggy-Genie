@@ -36,7 +36,6 @@ CENTERS = {
     "Pune": (18.5204, 73.8567),
     "Chennai": (13.0827, 80.2707),
 }
-ALL = set(a for d in D.values() for a in d["allergens"])
 
 
 def norm(s):
@@ -47,7 +46,7 @@ def norm(s):
         "groundnut": "peanut",
         "soya": "soy",
         "wheat": "gluten",
-    }.get(s, s.removesuffix("s"))
+    }.get(s, {"groundnuts": "peanut"}.get(s, s.removesuffix("s")))
 
 
 def allergens(values):
@@ -55,6 +54,9 @@ def allergens(values):
     if "nut" in a:
         a = (a - {"nut"}) | {"tree_nut", "peanut"}
     return a
+
+
+ALL = allergens(a for d in D.values() for a in d["allergens"])
 
 
 Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
@@ -294,7 +296,7 @@ def safe(p, d):
     require(r["city"] == p["city"], "Outside delivery city")
     require(r["is_open"], "Restaurant closed")
     require(allowed(d, p["diet"]), "Diet conflict")
-    require(not set(p["allergens"]).intersection(d["allergens"]), "Allergen conflict")
+    require(not allergens(p["allergens"]).intersection(allergens(d["allergens"])), "Allergen conflict")
 
 
 def summary(p, cart, limits):
@@ -305,7 +307,7 @@ def summary(p, cart, limits):
         safe(p, d)
         require(allowed(d, limits.get("diet") or "nonveg"), "Cart diet conflict")
         require(
-            not set(limits.get("exclude_allergens", [])).intersection(d["allergens"]),
+            not allergens(limits.get("exclude_allergens", [])).intersection(allergens(d["allergens"])),
             "Cart allergen conflict",
         )
         require(
@@ -413,7 +415,7 @@ def run(c, u, op, a):
                     safe(p, d)
                 except Rule:
                     continue
-                if not allowed(d, a.get("diet") or "nonveg") or avoid.intersection(d["allergens"]):
+                if not allowed(d, a.get("diet") or "nonveg") or avoid.intersection(allergens(d["allergens"])):
                     continue
                 if d["price"] > min(p["budget"], a.get("max_price", 100000)) or not a.get("min_spice", 1) <= d[
                     "spice_level"

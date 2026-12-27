@@ -13,7 +13,7 @@ jobs:
       - run: python -m compileall -q .
       - run: python -c "from pathlib import Path; print(Path('index.html').read_text().split('<script>')[1].split('</script>')[0])" | node --check
   catalogue:
-    if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch
+    if: (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) || (github.event_name == 'push' && github.ref_name == 'agent-mcp-guardrails-review')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -43,6 +43,8 @@ class CommerceMCP(FastMCP):
         schema = self._schemas.get(name)
         if schema is None:
             raise ValueError("Unknown commerce tool. Request tools/list.")
+        if not isinstance(arguments, dict):
+            raise ValueError("Tool arguments must be a JSON object.")
         error = next(schema.iter_errors(arguments), None)
         if error:
             # Never echo user-supplied values, tokens or entire inputs into the model trace.
@@ -441,7 +443,10 @@ def tool(fn):
 
 
 def invoke(name, args):
-    return Result(**shop.execute(user.get(), name, **args))
+    uid = user.get(None)
+    if not uid:
+        return Result(ok=False, error_code="UNAUTHORIZED", error="Bearer token required")
+    return Result(**shop.execute(uid, name, **args))
 
 
 @tool
