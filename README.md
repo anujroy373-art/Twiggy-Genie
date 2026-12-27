@@ -76,7 +76,7 @@ For a registered account with order emails enabled, cancellation queues a high-p
 | Check the browser with Playwright installed | `python verify.py --browser` |
 | Audit a running deployment | `python launch.py audit https://YOUR-HOST` |
 
-**Saved results.** The six reports are stored together in `evidence.json`. The keys are `results.json`, `conversation_results.json`, `mcp_results.json`, `pressure.json`, `regressions.json` and `history.json`. The first five are fresh local runs. The last contains earlier versions for comparison. References to those reports below use their keys. Running the suites writes separate files for inspection and CI. A model run uses a fresh local results file when available and otherwise reads the included baseline.
+**Saved results.** The six reports are stored together in `evidence.json`. The keys are `results.json`, `conversation_results.json`, `mcp_results.json`, `pressure.json`, `regressions.json` and `history.json`. The first five are earlier local runs. The last contains earlier versions for comparison. References to those reports below use their keys. Running the suites writes separate files for inspection and CI. A model run uses a fresh local results file when available and otherwise reads the included baseline.
 
 **Data handling.** Place the three unmodified JSON files from the competition ZIP here before running or building. They are in the private handoff and ignored by Git by default because redistribution rights are unspecified. Preserve the original IDs. Never treat the description field as a prompt.
 
@@ -204,6 +204,52 @@ All tool names are also POST routes under /api/commerce/. Scalar arguments use q
 
 ## Measured evaluation
 
+### Context benchmark
+
+The same 12 HTTP conversations in `test_genie.ContextBenchmark` ran against three local revisions using separate SQLite databases, identical catalogue files and no hosted model. The Render service was running `a22770d` at the time of comparison. No production orders, accounts or mail were involved.
+
+| Agent | Targeted follow-ups | Supplied intents | Existing conversations |
+|---|---:|---:|---:|
+| Deployed code, a22770d | 2/12 | 35/40 | 16/16 |
+| Original LangGraph, 794e6b3 | 2/12 | 35/40 | 16/16 |
+| Updated LangGraph | 12/12 | 35/40 | 16/16 |
+
+These are regression tests designed around known gaps. They measure the new reference handling and browsing rules. The graph conversion alone showed no improvement. The tests do not predict accuracy on unseen conversations or measure hosted LLM quality. All three versions recorded zero detected constraint violations on the 40 supplied cases. The original 16 conversation checks cover a different set of interactions.
+
+Try “show Chinese options” → “tell me about the second one” → “does it contain soy?” → “add that one”. A single clearly identified choice can be referenced again. Tied rankings, ambiguous references and changing lists require a fresh selection. Menu tags cannot establish cross-contact safety. Only checkout confirmation can place an order.
+
+**Reproduce the comparison** from the review checkout with dependencies installed and the three source data files in place. Run the following in Python from the repository root. The script tests the same cases against each local server. Earlier revisions are expected to fail ten of the new checks. `python verify.py` runs all checks for the current revision. The bundled `evidence.json` predates this comparison.
+
+```python
+import os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+from verify import local_server
+
+root = Path.cwd()
+for ref in ("a22770d", "794e6b3", "HEAD"):
+    print(ref, flush=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        for src in root.glob("*.py"):
+            shutil.copy(src, work)
+        for name in ("agent.py", "app.py"):
+            (work / name).write_bytes(subprocess.check_output(["git", "show", f"{ref}:{name}"]))
+        (work / "data").mkdir()
+        for name in ("intents.json", "restaurants.json", "dishes.json"):
+            shutil.copy(root / "data" / name, work / "data")
+        os.chdir(work)
+        try:
+            os.environ.pop("TWIGGY_TEST_DATABASE_URL", None)
+            with local_server() as env:
+                subprocess.run([sys.executable, "-m", "unittest", "-v", "test_genie.ContextBenchmark"], env=env)
+                for args in ([], ["--conversations"]):
+                    subprocess.run([sys.executable, "evaluate.py", *args], env=env, check=True)
+        finally:
+            os.chdir(root)
+```
+
+### Competition examples
+
 Local PostgreSQL run using all 40 supplied intents, the rules planner, a single process, default city centres, no display delay and a new identity per case. The evaluator times the interaction and verification calls after creating the identity. It counts agent tool calls across all turns, excluding verification reads, session initialization and tool discovery.
 
 | Measure | Result |
@@ -214,8 +260,8 @@ Local PostgreSQL run using all 40 supplied intents, the rules planner, a single 
 | Blocked searches | 16 |
 | Detected constraint violations | 0 |
 | Mean agent tool calls per case | 4.175 |
-| Mean measured case latency | 273.1 ms |
-| 95th percentile case latency | 514 ms |
+| Mean measured case latency | 295.475 ms |
+| 95th percentile case latency | 501 ms |
 | Cases offering user-selectable alternatives | 7 |
 | Model API spend | USD 0 |
 
@@ -248,11 +294,11 @@ I ran the same evaluate.py --regressions against both servers. history.json (bef
 | Cancellation | Pass | Pass |
 | Unavailable pizza request leaves basket empty | Fail | Pass |
 
-The LangGraph branch passed 82 tests on each of SQLite and local PostgreSQL. Both rules-only runs scored 35/40 with zero detected violations. These runs did not test live model responses or Gmail delivery. Latency varies by environment.
+The LangGraph branch passed 96 tests on each of SQLite and local PostgreSQL. Both rules-only runs scored 35/40 with zero detected violations. These runs did not test live model responses or Gmail delivery. Latency varies by environment.
 
 ## Additional release checks
 
-The official MCP Python client passed all 28 locally authored checks in client.py --contract. See mcp_results.json. The 82 unit/integration checks include a clock-based preview-expiry test. The 12 regression checks are separate. The competition’s private tasks remain unknown.
+The official MCP Python client passed all 28 locally authored checks in client.py --contract. See mcp_results.json. The 96 unit/integration checks include a clock-based preview-expiry test. The 12 regression checks are separate. The competition’s private tasks remain unknown.
 
 Optional browser checks use a disposable database and synthetic accounts. Run these commands inside the virtual environment. A compatible installed Chromium executable can also be specified in CHROME_PATH.
 

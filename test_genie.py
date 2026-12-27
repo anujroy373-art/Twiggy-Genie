@@ -292,10 +292,127 @@ class Ranking(unittest.TestCase):
         )
 
 
+class ContextBenchmark(unittest.TestCase):
+    """Same black-box tests can run against either server revision."""
+
+    def setUp(self):
+        self.c = httpx.Client(base_url=BASE, headers=fresh(budget=1200, allergens=[]), timeout=60)
+        self.addCleanup(self.c.close)
+
+    def ask(self, text, preview=False):
+        r, calls = chat(self.c, text)
+        self.assertNotIn("place_order", calls)
+        if preview:
+            self.assertEqual(r["kind"], "preview")
+        else:
+            self.assertFalse(r["cart"]["items"])
+            self.assertFalse(set(calls) - {"view_cart", "search_restaurants", "get_menu"})
+        return r
+
+    def choices(self, cuisine="Chinese", limit=900):
+        return self.ask(f"show {cuisine} options under ₹{limit}")["options"]
+
+    def test_ordinal_then_allergen(self):
+        o = self.choices()[1]
+        self.assertIn(o["name"], self.ask("tell me about the second one")["message"])
+        msg = self.ask("does it contain soy?")["message"]
+        self.assertIn(o["name"], msg)
+        self.assertIn("lists soy" if "soy" in dishes[o["id"]]["allergens"] else "doesn't list soy", msg)
+
+    def test_rank_then_reference(self):
+        opts = self.choices()
+        self.ask("which is cheapest?")
+        r = self.ask("add that one", True)
+        self.assertEqual(r["cart"]["items"][0]["id"], min(opts, key=lambda o:o["total"])["id"])
+
+    def test_pair_compare(self):
+        opts = self.choices("South Indian")
+        msg = self.ask("compare 1 and 3")["message"]
+        for i in (0, 2):
+            self.assertIn(opts[i]["name"], msg)
+        self.assertNotIn(opts[1]["name"], msg)
+        self.assertEqual(self.ask("add that one")["kind"], "clarify")
+
+    def test_ordinal_quantity(self):
+        o = self.choices()[1]
+        r = self.ask("two of option 2", True)
+        self.assertEqual(r["cart"]["total"], 2 * o["total"])
+        self.assertEqual(r["cart"]["items"][0]["id"], o["id"])
+
+    def test_under_cap(self):
+        self.choices(limit=600)
+        self.ask("tell me about option 2")
+        r = self.ask("add two of that one")
+        self.assertEqual(r["kind"], "blocked")
+        self.assertIn("₹599", r["message"])
+
+    def test_more_distinct(self):
+        old = self.choices()
+        more = self.ask("give me more options excluding the previous suggestions")["options"]
+        self.assertTrue(more)
+        self.assertFalse({x["name"].split(" (")[0] for x in old} &
+                         {x["name"].split(" (")[0] for x in more})
+
+    def test_relative_price(self):
+        old = self.choices()
+        new = self.ask("show something cheaper than option 1")["options"]
+        self.assertTrue(new)
+        for o in new:
+            self.assertLess(o["total"], old[0]["total"])
+            self.assertEqual(restaurants[dishes[o["id"]]["restaurant_id"]]["cuisine"], "Chinese")
+
+    def test_last_then_pronoun(self):
+        last = self.choices()[-1]
+        self.assertIn(last["name"], self.ask("how spicy is the last one?")["message"])
+        self.assertEqual(self.ask("add it", True)["cart"]["items"][0]["id"], last["id"])
+
+    def test_hinglish_discovery(self):
+        opts = self.ask("kuch spicy dikhao lekin peanuts nahi hone chahiye")["options"]
+        self.assertTrue(opts)
+        for o in opts:
+            self.assertNotIn("peanut", dishes[o["id"]]["allergens"])
+            self.assertGreaterEqual(dishes[o["id"]]["spice_level"], 4)
+
+    def test_switch_drops_referent(self):
+        self.choices()
+        self.ask("tell me about option 2")
+        self.choices("South Indian")
+        self.assertEqual(self.ask("add that one")["kind"], "clarify")
+
+    def test_ambiguous_then_recover(self):
+        opts = self.choices()
+        self.assertEqual(self.ask("add that one")["kind"], "clarify")
+        self.assertEqual(self.ask("option 2", True)["cart"]["items"][0]["id"], opts[1]["id"])
+
+    def test_no_auto_checkout(self):
+        self.choices()
+        self.ask("which arrives first?")
+        self.assertEqual(self.ask("yes")["kind"], "clarify")
+
+
 class Features(unittest.TestCase):
     def setUp(self):
         self.c = httpx.Client(base_url=BASE, headers=fresh(budget=1200), timeout=60)
         self.addCleanup(self.c.close)
+
+    def test_alternative_keeps_servings(self):
+        with httpx.Client(base_url=BASE, headers=fresh(city="Delhi", diet="nonveg", allergens=[]), timeout=60) as c:
+            options = chat(c, "chicken biryani for two")[0]["options"]
+            chat(c, "tell me about the first one")
+            preview, calls = chat(c, "add it")
+            self.assertNotIn("place_order", calls)
+            self.assertEqual(preview["kind"], "preview")
+            self.assertEqual(preview["cart"]["items"][0]["quantity"], 2)
+            self.assertEqual(preview["cart"]["total"], options[0]["total"])
+
+    def test_compare_subset_preserves_numbers(self):
+        original = chat(self.c, "show Chinese options")[0]["options"]
+        info, calls = chat(self.c, "which ones are under ₹400?")
+        self.assertEqual(calls, ["view_cart"])
+        self.assertEqual(info["options"], original)
+        self.assertIn("2. " + original[1]["name"], info["message"])
+        self.assertNotIn(original[0]["name"], info["message"])
+        self.assertEqual(chat(self.c, "add that one")[0]["cart"]["total"], original[1]["total"])
 
     def test_graph_routes_and_trace(self):
         self.assertEqual(self.c.get("/health").json()["orchestration"], "langgraph")

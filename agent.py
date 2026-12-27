@@ -495,18 +495,113 @@ def option_context(mem):
     return {k: v for k, v in mem.items() if k.startswith("browse_") or k in ("options", "option_plan", "filters")}
 
 
-def option_detail(s, mem, answer):
-    """Keep option numbers stable during read-only follow-up questions."""
-    options = mem.get("options", [])
-    match = re.fullmatch(
-        r"(?:tell me (?:more )?about|what(?:'s| is) in|details (?:on|for)|allergens (?:in|for)|"
-        r"how spicy is|how much is|what about|what is the eta for|when will) "
-        r"(?:option|choice) ?(\d+)(?: arrive)?", s)
-    if not match or not options:
-        return
-    index = int(match[1]) if len(match[1]) <= 2 else 0
-    if not 1 <= index <= len(options):
-        return answer("clarify", f"Choose an option from 1 to {len(options)}.", **option_context(mem))
+# References belong to the current numbered list. A new search drops the focus.
+ORDINAL = {"first": 1, "second": 2, "third": 3, "one": 1, "two": 2, "three": 3}
+REF = r"(?:the )?(?:(?:option|choice) ?(?:\d+|one|two|three)|(?:first|second|third|last)(?: one| option)?|it|that(?: one)?|this(?: one)?)"
+
+
+def resolve_ref(ref, mem):
+    token = re.sub(r"^(?:the )?(?:option|choice)? *", "", ref).split()[0]
+    options = mem["options"]
+    if token in ("it", "this", "that"):
+        return mem.get("focus", 1 if len(options) == 1 else None)
+    if token == "last":
+        return len(options)
+    index = ORDINAL.get(token) or (int(token) if token.isdigit() and len(token) <= 2 else 0)
+    return index if 1 <= index <= len(options) else None
+
+
+def contextual_option(s, mem, cart, profile, answer):
+    opts = mem["options"]
+
+    def ask():
+        return answer("clarify", f"Which option do you mean? Choose 1 to {len(opts)}.",
+                      **option_context(mem))
+
+    info = re.fullmatch(rf"(tell me (?:more )?about|how spicy is|how much is|what about|details (?:on|for)|allergens (?:in|for)|what(?:'s| is) in|what is the eta for|when will|how long for) ({REF})(?: arrive)?", s)
+    allergy = re.fullmatch(rf"does ({REF}) (?:have|contain|include) (.+)", s)
+    if info or allergy:
+        i = resolve_ref(info[2] if info else allergy[1], mem)
+        if not i:
+            return ask()
+        if info:
+            return option_detail(i, mem, answer)
+        o = opts[i-1]
+        tags = shop.allergens([allergy[2]])
+        if not tags <= shop.ALL:
+            return answer("clarify", "I can't verify that ingredient. Which menu allergen should I check?",
+                          focus=i, **option_context(mem))
+        found = tags.intersection(shop.D[o["id"]]["allergens"])
+        label = "lists " + ", ".join(sorted(found)) if found else "doesn't list " + ", ".join(sorted(tags))
+        return answer("information", f"The menu for {o['name']} {label.replace('_', ' ')}. "
+                      "Cross-contact is unknown. Check with the restaurant if you have an allergy.",
+                      focus=i, **option_context(mem))
+
+    subset = re.fullmatch(r"which (?:ones?|of these) (?:are|is) ((?:under|within|below) .+)", s)
+    if subset:
+        try:
+            rest, caps = read_caps(subset[1])
+        except ValueError as error:
+            return answer("clarify", str(error), **option_context(mem))
+        if rest.strip():
+            return answer("clarify", "Which price or delivery limit should I compare?", **option_context(mem))
+        ids = [i for i, o in enumerate(opts, 1) if o["total"] <= caps.price and o["eta"] <= caps.minutes]
+        if not ids:
+            return answer("information", "None of these match. Would you like more options?", **option_context(mem))
+        return compare_options("compare", mem, answer, ids)
+
+    pair = re.fullmatch(r"compare (?:options? )?(\d+) (?:and|vs|with) (?:option )?(\d+)", s)
+    if pair:
+        ids = [resolve_ref("option " + n, mem) for n in pair.groups()]
+        if None in ids or ids[0] == ids[1]:
+            return ask()
+        return compare_options("compare", mem, answer, ids)
+
+    relative = re.fullmatch(rf"(?:(?:show|find|suggest|give)(?: me)? )?(?:something |anything |options? )?(cheaper|faster) than ({REF})", s)
+    if relative:
+        i = resolve_ref(relative[2], mem)
+        if not i:
+            return ask()
+        o = opts[i-1]
+        plan = dict(mem.get("option_plan") or mem.get("filters", {}))
+        if relative[1] == "cheaper":
+            plan["max_price"] = min(plan.get("max_price", 100000), cart["total"] + o["total"] - 1)
+        else:
+            if o["eta"] <= 1:
+                return answer("blocked", "No shorter ETA is available.", **option_context(mem))
+            plan["max_eta"] = min(plan.get("max_eta", 10000), o["eta"] - 1)
+        return {"message": "show options", "memory": dict(mem, option_plan=plan)}
+
+    qty = r"(\d+|" + "|".join(NUM) + r")"
+    pick = re.fullmatch(rf"(?:add|choose|pick|select|go with|i'll take|i want) (?:{qty} (?:servings? )?of )?({REF})", s)
+    if not pick:
+        pick = re.fullmatch(rf"{qty} (?:servings? )?of ({REF})", s)
+    if pick:
+        i = resolve_ref(pick[2], mem)
+        if not i:
+            return ask()
+        plan = dict(mem.get("option_plan") or mem.get("filters", {}))
+        if pick[1]:
+            raw = pick[1]
+            count = NUM.get(raw) or (int(raw) if len(raw) <= 2 else 0)
+            if not 1 <= count <= 99:
+                return answer("clarify", "How many servings, from 1 to 99?", **option_context(mem))
+            plan["quantity"] = count
+        limit = min(profile["budget"], dialogue.cap(cart, profile), plan.get("max_price", 100000))
+        total = cart["total"] + shop.D[opts[i-1]["id"]]["price"] * plan.get("quantity", 1)
+        if total > limit:
+            return answer("blocked", f"₹{total} exceeds your ₹{limit} limit. Which option or quantity would you prefer?",
+                          **option_context(mem))
+        return {"message": f"option {i}", "memory": dict(mem, option_plan=plan)}
+    if (re.search(r"\b(?:that one|this one|option \d+|the (?:first|second|third|last) one)\b", s)
+            and re.search(r"\b(?:add|pick|take|choose|select)\b", s)
+            and not re.fullmatch(r"(?:i'll take|i will take|let's go with) (?:the )?option [123]", s)):
+        return answer("clarify", "Please specify one option and quantity at a time. Which option should I use?",
+                      **option_context(mem))
+
+
+def option_detail(index, mem, answer):
+    options = mem["options"]
     item = options[index-1]
     dish = shop.D[item["id"]]
     store = shop.R[dish["restaurant_id"]]
@@ -515,7 +610,7 @@ def option_detail(s, mem, answer):
                   f"Option {index}: {item['name']} at {store['name']} · ₹{item['total']} · "
                   f"{item['eta']} min · spice {dish['spice_level']}/5 · rated {dish['rating']}/5. "
                   f"Menu allergens: {tags}. The menu does not verify cross-contact. "
-                  f"Say ‘add option {index}’ to review your basket.", **option_context(mem))
+                  f"Say ‘add option {index}’ to review your basket.", focus=index, **option_context(mem))
 
 
 def best_options(options, metric):
@@ -531,7 +626,7 @@ def best_options(options, metric):
     return [(i, o) for i, o in enumerate(options, 1) if score(o) == best]
 
 
-def compare_options(s, mem, answer):
+def compare_options(s, mem, answer, ids=None):
     options = mem.get("options")
     if not options:
         return
@@ -542,6 +637,8 @@ def compare_options(s, mem, answer):
             or metric and re.fullmatch(r"(?:which|what)(?: one| option)?(?: is|'s)(?: the)? " + metric, s)):
         return
     rows = best_options(options, metric) if metric else list(enumerate(options, 1))
+    if ids:
+        rows = [(i, options[i-1]) for i in ids]
     info = []
     for i, opt in rows:
         d = shop.D[opt["id"]]
@@ -549,7 +646,7 @@ def compare_options(s, mem, answer):
                     f"spice {d['spice_level']}/5 · rated {d['rating']}/5")
     title = (metric.capitalize() + " among these") if metric else "Your choices"
     return answer("information", title + ": " + " | ".join(info) + ". Choose an option number to add it.",
-                  **option_context(mem))
+                  focus=rows[0][0] if len(rows) == 1 else None, **option_context(mem))
 
 
 def short_search(s):
@@ -577,6 +674,11 @@ async def browse_options(s, mem, profile, cart, call, answer):
     previous = mem.get("option_plan") or mem.get("filters") or {}
     context = option_context(mem)
     follow = bool(mem.get("options")) or "browse_seen" in mem
+    if s not in ("aur dikhao", "aur kuch dikhao", "aur options dikhao") and re.search(r"\bdikhao\b", s):
+        s = re.sub(r"\b(?:mujhe|lekin|hone chahiye|chahiye|par)\b", " ", s)
+        s = "show " + " ".join(s.replace("dikhao", " ").split())
+    if follow:
+        s = re.sub(r" (?:excluding|except|apart from) (?:the )?(?:previous|earlier|last) (?:suggestions|options|ones|choices)$", " more", s)
     if follow and not lines:
         s = re.sub(r"^(?:make (?:it|that)|something|a bit) (less spicy|milder|mild|spicier|cheaper|faster)$", r"\1", s)
         if s in ("spicier", "more spicy", "extra spicy"):
@@ -796,7 +898,7 @@ async def _options(state: TurnState):
         s = re.sub(r"\b(?:" + names + r")\b", lambda m: m[0] if m[0] == selected_cuisine else "", original)
         s = re.sub(r"\s+", " ", re.sub(r"\bor\b", "", s)).strip()
     if mem.get("options"):
-        detail = option_detail(s, mem, answer)
+        detail = contextual_option(s, mem, cart, p, answer)
         if detail:
             return detail
         options = mem["options"]
@@ -814,7 +916,7 @@ async def _options(state: TurnState):
             qty = NUM.get(raw) or (int(raw) if len(raw) <= 2 else 0)
             if not 1 <= qty <= 99:
                 return answer("clarify", "How many servings, from 1 to 99?", **option_context(mem))
-            plan = dict(mem.get("option_plan", {}), quantity=qty)
+            plan = dict(mem.get("option_plan") or mem.get("filters", {}), quantity=qty)
             limit = min(p["budget"], plan.get("max_price", 100000))
             choices = [dict(o, total=qty * shop.D[o["id"]]["price"]) for o in options]
             # Re-number the displayed choices together with the stored selection list.
@@ -1413,6 +1515,7 @@ async def _basket(state: TurnState, runtime: Runtime[TurnContext]):
                         "blocked",
                         f"{reason} Nothing added. Alternatives for {q}: {labels}. Choose an option number to preview it.",
                         filters=filters,
+                        option_plan=filters,
                         options=options,
                     )
             return answer(
